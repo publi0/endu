@@ -53,3 +53,8 @@ from a terminal to see command-line output.
 - No lid handling, update check or Windows release packaging yet.
 - An elevated (administrator) window cannot receive Endu's paste or keys
   unless Endu also runs elevated.
+- The hook check wakes every 10 s to notice hooks Windows removed.
+- Shortcut times come from the counter when the hook runs, not from the
+  event's own time; a stalled hook shifts boundaries slightly.
+- Monitor names in the HUD settings are whatever the driver reports
+  (often "Generic PnP Monitor").
