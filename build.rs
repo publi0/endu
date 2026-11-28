@@ -2,8 +2,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
-        return;
+    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("macos") => {}
+        Ok("windows") => return embed_windows_resources(),
+        _ => return,
     }
     let output = Command::new("xcode-select")
         .arg("-p")
@@ -22,6 +24,16 @@ fn main() {
         );
         println!("cargo:rustc-link-arg=-Wl,-rpath,{swift_runtime}");
     }
+}
+
+/// The executable's icon. GPUI embeds the manifest.
+fn embed_windows_resources() {
+    for file in ["endu.rc", "endu.ico"] {
+        println!("cargo:rerun-if-changed=resources/windows/{file}");
+    }
+    embed_resource::compile("resources/windows/endu.rc", embed_resource::NONE)
+        .manifest_optional()
+        .expect("could not embed the Windows resources");
 }
 
 fn compile_permission_guide() {

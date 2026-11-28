@@ -1,5 +1,4 @@
 use std::io::Cursor;
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -320,26 +319,9 @@ fn play_system_sound(tone: Tone) {
     if volume <= 0.0 {
         return;
     }
-    let volume = volume.to_string();
-    let child = Command::new("/usr/bin/afplay")
-        .args([
-            "-v",
-            &volume,
-            &format!("/System/Library/Sounds/{sound}.aiff"),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if let Ok(mut child) = child {
-        thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
+    crate::platform::app::play_alert(sound, volume);
 }
 
-/// Renders every start cue once, in [`StartCue::ALL`] order, so switching the
-/// preference never synthesizes on the playback path.
 fn start_cues(classic: SamplesBuffer) -> Vec<SamplesBuffer> {
     StartCue::ALL
         .map(|cue| match cue.samples() {
@@ -573,7 +555,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn native_output_release_clears_the_idle_sleep_assertion() {
         fn assertion_for_this_process() -> bool {
-            let output = Command::new("/usr/bin/pmset")
+            let output = std::process::Command::new("/usr/bin/pmset")
                 .args(["-g", "assertions"])
                 .output()
                 .unwrap();

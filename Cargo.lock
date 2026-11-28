@@ -6579,6 +6579,7 @@ dependencies = [
  "cpal 0.18.2",
  "ctrlc",
  "dirs 7.0.0",
+ "embed-resource",
  "fs2",
  "gpui-pre",
  "gpui-pre-platform",

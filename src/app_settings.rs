@@ -103,6 +103,7 @@ where
 }
 
 impl HotkeyModifiers {
+    #[cfg(test)]
     pub const fn option() -> Self {
         Self {
             option: Some(ModifierSide::Either),
@@ -148,16 +149,38 @@ impl HotkeyModifiers {
     }
 
     fn keycaps(self) -> impl Iterator<Item = &'static str> {
+        use crate::platform::keycaps::modifier_keycap as keycap;
         [
-            (self.function, "fn"),
-            (self.control.is_some(), side_keycap(self.control, "⌃")),
-            (self.option.is_some(), side_keycap(self.option, "⌥")),
-            (self.shift.is_some(), side_keycap(self.shift, "⇧")),
-            (self.command.is_some(), side_keycap(self.command, "⌘")),
+            (self.function, keycap(ModifierKey::Function, None)),
+            (
+                self.control.is_some(),
+                keycap(ModifierKey::Control, self.control),
+            ),
+            (
+                self.option.is_some(),
+                keycap(ModifierKey::Option, self.option),
+            ),
+            (self.shift.is_some(), keycap(ModifierKey::Shift, self.shift)),
+            (
+                self.command.is_some(),
+                keycap(ModifierKey::Command, self.command),
+            ),
         ]
         .into_iter()
         .filter_map(|(enabled, label)| enabled.then_some(label))
     }
+}
+
+/// A modifier key, named by its macOS role; each platform labels it
+/// (`platform::keycaps::modifier_keycap`): Option is Alt and Command is
+/// the Windows key on Windows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModifierKey {
+    Function,
+    Control,
+    Option,
+    Shift,
+    Command,
 }
 
 const fn either_side(side: Option<ModifierSide>) -> Option<ModifierSide> {
@@ -176,20 +199,6 @@ fn modifier_contains(candidate: Option<ModifierSide>, required: Option<ModifierS
     }
 }
 
-fn side_keycap(side: Option<ModifierSide>, symbol: &'static str) -> &'static str {
-    match (side, symbol) {
-        (Some(ModifierSide::Left), "⌃") => "L⌃",
-        (Some(ModifierSide::Right), "⌃") => "R⌃",
-        (Some(ModifierSide::Left), "⌥") => "L⌥",
-        (Some(ModifierSide::Right), "⌥") => "R⌥",
-        (Some(ModifierSide::Left), "⇧") => "L⇧",
-        (Some(ModifierSide::Right), "⇧") => "R⇧",
-        (Some(ModifierSide::Left), "⌘") => "L⌘",
-        (Some(ModifierSide::Right), "⌘") => "R⌘",
-        _ => symbol,
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HotkeyKey {
     pub code: u16,
@@ -204,9 +213,14 @@ pub struct HotkeyBinding {
 }
 
 impl Default for HotkeyBinding {
+    /// Option alone; on Windows the left Alt only, since AltGr presses the
+    /// right one for every character it types.
     fn default() -> Self {
         Self {
-            modifiers: HotkeyModifiers::option(),
+            modifiers: HotkeyModifiers {
+                option: Some(crate::platform::keycaps::DICTATION_OPTION_SIDE),
+                ..HotkeyModifiers::default()
+            },
             key: None,
         }
     }

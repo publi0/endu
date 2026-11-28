@@ -57,13 +57,23 @@ pub(crate) fn unique_temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// macOS keeps the name from before the Endu rename, which carries History
+/// and settings across it; Windows starts as Endu.
+const DATA_DIRECTORY: &str = if cfg!(target_os = "windows") {
+    "Endu"
+} else {
+    "hex-openrouter"
+};
+
 pub fn support_dir() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR") {
         return Ok(path.into());
     }
-    Ok(dirs::data_dir()
+    // Local, not roaming, on Windows: recordings and logs stay on this
+    // machine. The same directory as before on macOS.
+    Ok(dirs::data_local_dir()
         .ok_or_else(|| eyre!("application data directory is unavailable"))?
-        .join("hex-openrouter"))
+        .join(DATA_DIRECTORY))
 }
 
 pub fn logs_dir() -> Result<PathBuf> {

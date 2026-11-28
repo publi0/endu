@@ -13,6 +13,10 @@ pub mod app {
         true
     }
 
+    pub fn attach_parent_console() {}
+
+    pub fn play_alert(_sound: &str, _volume: f32) {}
+
     pub fn reduce_motion() -> bool {
         false
     }
@@ -61,6 +65,33 @@ pub mod keyboard {
     }
 
     pub fn observe_layout_changes() {}
+}
+
+pub mod keycaps {
+    use crate::app_settings::{ModifierKey, ModifierSide};
+
+    pub const DICTATION_OPTION_SIDE: ModifierSide = ModifierSide::Either;
+
+    /// The keycap a shortcut shows for a modifier, as PC keyboards label
+    /// them.
+    pub fn modifier_keycap(key: ModifierKey, side: Option<ModifierSide>) -> &'static str {
+        let side = side.unwrap_or_default();
+        match (key, side) {
+            (ModifierKey::Function, _) => "Fn",
+            (ModifierKey::Control, ModifierSide::Left) => "LCtrl",
+            (ModifierKey::Control, ModifierSide::Right) => "RCtrl",
+            (ModifierKey::Control, ModifierSide::Either) => "Ctrl",
+            (ModifierKey::Option, ModifierSide::Left) => "LAlt",
+            (ModifierKey::Option, ModifierSide::Right) => "RAlt",
+            (ModifierKey::Option, ModifierSide::Either) => "Alt",
+            (ModifierKey::Shift, ModifierSide::Left) => "L⇧",
+            (ModifierKey::Shift, ModifierSide::Right) => "R⇧",
+            (ModifierKey::Shift, ModifierSide::Either) => "⇧",
+            (ModifierKey::Command, ModifierSide::Left) => "LSuper",
+            (ModifierKey::Command, ModifierSide::Right) => "RSuper",
+            (ModifierKey::Command, ModifierSide::Either) => "Super",
+        }
+    }
 }
 
 pub mod permissions {

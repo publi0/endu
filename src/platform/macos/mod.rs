@@ -11,6 +11,7 @@ pub mod foreground;
 pub mod hud_screen;
 pub mod input_state;
 pub mod keyboard;
+pub mod keycaps;
 pub mod login_item;
 pub mod overlay_visibility;
 pub mod paste;

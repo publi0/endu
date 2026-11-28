@@ -79,3 +79,22 @@ pub fn show_about_panel() {
         );
     }
 }
+
+/// A GUI-subsystem program has no console; when started from a terminal,
+/// write `--help` and command output there.
+pub fn attach_parent_console() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: Fails harmlessly when there is no parent console or one is
+    // already attached.
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+/// The system's error sound; Windows plays alerts at the system volume.
+pub fn play_alert(_sound: &str, volume: f32) {
+    use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+    use windows::Win32::UI::WindowsAndMessaging::MB_ICONHAND;
+    if volume > 0.0 {
+        // SAFETY: Queues the sound asynchronously.
+        let _ = unsafe { MessageBeep(MB_ICONHAND) };
+    }
+}

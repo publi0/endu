@@ -17,8 +17,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
     app, appearance, audio, clamshell, credentials, dictation_hud, event_tap, foreground,
-    hud_screen, input_state, keyboard, login_item, overlay_visibility, paste, paste_notice,
-    permission_guide, permissions, recording_environment, status_item, update_check,
+    hud_screen, input_state, keyboard, keycaps, login_item, overlay_visibility, paste,
+    paste_notice, permission_guide, permissions, recording_environment, status_item, update_check,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -29,7 +29,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{
     app, appearance, audio, clamshell, credentials, dictation_hud, event_tap, foreground,
-    hud_screen, input_state, keyboard, login_item, paste, paste_notice, permission_guide,
+    hud_screen, input_state, keyboard, keycaps, login_item, paste, paste_notice, permission_guide,
     permissions, recording_environment, status_item, update_check,
 };
 // The key translation is pure; check it on every test run.
@@ -44,6 +44,6 @@ mod windows_pure {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub use fallback::{
     app, appearance, audio, clamshell, credentials, dictation_hud, event_tap, foreground,
-    hud_screen, input_state, keyboard, login_item, paste, paste_notice, permission_guide,
+    hud_screen, input_state, keyboard, keycaps, login_item, paste, paste_notice, permission_guide,
     permissions, recording_environment, status_item, update_check,
 };

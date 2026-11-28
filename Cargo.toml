@@ -16,6 +16,7 @@ harness = false
 
 [build-dependencies]
 cc = "1"
+embed-resource = "3"
 
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
@@ -74,7 +75,9 @@ windows = { version = "0.62.2", features = [
   "Win32_Security",
   "Win32_Security_Credentials",
   "Win32_System_Com",
+  "Win32_System_Console",
   "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",

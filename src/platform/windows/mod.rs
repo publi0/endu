@@ -9,13 +9,15 @@ pub mod foreground;
 pub mod input_state;
 mod key_events;
 pub mod keyboard;
+pub mod keycaps;
 pub(crate) mod keymap;
 pub mod login_item;
 pub mod paste;
 pub mod permissions;
 pub mod recording_environment;
+pub mod status_item;
 mod util;
 
 pub use super::fallback::{
-    clamshell, dictation_hud, hud_screen, paste_notice, permission_guide, status_item, update_check,
+    clamshell, dictation_hud, hud_screen, paste_notice, permission_guide, update_check,
 };

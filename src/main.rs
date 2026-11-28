@@ -1,3 +1,10 @@
+// Release builds on Windows are GUI programs, without a console window;
+// command-line use attaches to the terminal that started them.
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 #[macro_use]
 mod i18n;
 mod app_paths;
@@ -130,6 +137,7 @@ enum AppPreviewTarget {
 }
 
 fn main() -> Result<()> {
+    platform::app::attach_parent_console();
     color_eyre::install()?;
     let log_dir = app_paths::init_process_logging(&SHUTDOWN)?;
     let event_path = log_dir.join("live.ndjson");

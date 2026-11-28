@@ -1,0 +1,5 @@
+// Windows resources for endu.exe; GPUI embeds the manifest (per-monitor DPI
+// awareness, common controls 6). endu.ico is app/icon.svg rendered with
+// `magick -background none -density 384 app/icon.svg
+//   -define icon:auto-resize=256,64,48,40,32,24,20,16 endu.ico`.
+1 ICON "endu.ico"

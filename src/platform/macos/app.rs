@@ -78,3 +78,26 @@ pub fn prioritize_current_thread() {
         tracing::warn!(status, "could not raise dictation transcription QoS");
     }
 }
+
+/// macOS programs always write to the terminal that started them.
+pub fn attach_parent_console() {}
+
+/// Plays a system alert sound by name ("Basso") at `volume`, without waiting.
+pub fn play_alert(sound: &str, volume: f32) {
+    use std::process::{Command, Stdio};
+    let child = Command::new("/usr/bin/afplay")
+        .args([
+            "-v",
+            &volume.to_string(),
+            &format!("/System/Library/Sounds/{sound}.aiff"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(mut child) = child {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
