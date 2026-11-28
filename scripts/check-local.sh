@@ -48,13 +48,13 @@ run_step "Whitespace" git diff --check
 run_step "Metal compiler" xcrun metal --version
 run_step "Clippy" cargo clippy --locked --all-targets -- -D warnings
 run_step "Unit and integration tests" cargo test --locked --timings
-# The portable core must keep compiling for Windows while the port is
-# written. Needs `cargo install cargo-zigbuild`, `brew install zig mingw-w64`
+# The Windows port and its tests must keep compiling; nothing here runs
+# them. Needs `cargo install cargo-zigbuild`, `brew install zig mingw-w64`
 # and `rustup target add x86_64-pc-windows-gnu`; skipped, and said so,
 # without them.
 if command -v cargo-zigbuild >/dev/null && command -v x86_64-w64-mingw32-windres >/dev/null \
   && rustup target list --installed | grep -qx x86_64-pc-windows-gnu; then
-  run_step "Windows cross-compile" cargo zigbuild --locked --quiet --target x86_64-pc-windows-gnu --bin voice-control
+  run_step "Windows cross-compile" cargo zigbuild --locked --quiet --target x86_64-pc-windows-gnu --bin voice-control --tests
 else
   echo "Windows cross-compile skipped: cargo-zigbuild, mingw-w64 or the x86_64-pc-windows-gnu target is missing."
 fi

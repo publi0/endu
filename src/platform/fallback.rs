@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "windows", allow(dead_code, unused_imports))]
+
 //! The `platform` API on targets without a native port yet. Each item keeps
 //! the macOS signature and does the least surprising thing: report nothing
 //! special, change nothing, or fail with a clear error. A Windows or Linux
@@ -174,7 +176,7 @@ pub mod foreground {
     pub struct ActivationObserver;
 
     impl ActivationObserver {
-        pub fn start(_callback: impl Fn() + 'static) -> Self {
+        pub fn start(_callback: impl Fn() + Send + 'static) -> Self {
             Self
         }
     }

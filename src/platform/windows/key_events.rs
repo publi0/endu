@@ -1,0 +1,242 @@
+//! Windows key events in the shortcut machine's terms, and what the hook
+//! does with each natively. Pure, so the macOS test run checks it too.
+
+use super::keymap::{self, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_RMENU, VK_RWIN};
+use crate::suppression::InputEvent;
+use crate::suppression::hook::Verdict;
+
+/// AltGr arrives as a synthesized Left Ctrl whose scan code carries this bit,
+/// then Right Alt. That Ctrl is no Ctrl the user pressed.
+const ALTGR_SCAN_CODE: u32 = 0x200;
+
+/// What the keyboard hook does with a native key event.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Action {
+    Pass,
+    Withhold,
+    /// Swallow this Alt or Windows release and replay it after the mask key.
+    Mask,
+}
+
+/// The translation state the keyboard hook keeps between events.
+#[derive(Default)]
+pub(crate) struct KeyState {
+    /// Sided modifier keys held, as virtual keys.
+    pub(crate) modifiers: Vec<u16>,
+    /// Other keys held, as virtual keys; a second key-down is a repeat.
+    keys: Vec<u16>,
+    /// Alt or Windows went down in a way only Endu saw, so its lone release
+    /// must not reach the system as a tap.
+    pub(crate) mask_release: bool,
+}
+
+/// One native key event, as the hook reads it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeKey {
+    pub(crate) vk: u16,
+    pub(crate) scan: u32,
+    pub(crate) extended: bool,
+    pub(crate) down: bool,
+}
+
+/// The shortcut machine's event for a native key, or None when the event
+/// changes nothing it tracks; and whether it is a held key's repeat.
+pub(crate) fn translate(state: &mut KeyState, key: NativeKey) -> Option<(InputEvent, bool)> {
+    if key.vk == VK_LCONTROL && key.scan & ALTGR_SCAN_CODE != 0 {
+        return None;
+    }
+    if keymap::modifier_flags(key.vk).is_some() {
+        let held = state.modifiers.contains(&key.vk);
+        if key.down == held {
+            // Windows repeats a held modifier's key-down; macOS reports a
+            // modifier only when it changes.
+            return None;
+        }
+        if key.down {
+            state.modifiers.push(key.vk);
+        } else {
+            state.modifiers.retain(|vk| *vk != key.vk);
+        }
+        return Some((InputEvent::Flags(flags(state)), false));
+    }
+    let repeat = key.down && state.keys.contains(&key.vk);
+    if key.down && !repeat {
+        state.keys.push(key.vk);
+    } else if !key.down {
+        state.keys.retain(|vk| *vk != key.vk);
+    }
+    Some((
+        InputEvent::Key {
+            code: keymap::mac_code(key.vk, key.extended),
+            down: key.down,
+            flags: flags(state),
+        },
+        repeat,
+    ))
+}
+
+fn flags(state: &KeyState) -> u64 {
+    keymap::flags_from(|vk| state.modifiers.contains(&vk))
+}
+
+fn is_menu_modifier(vk: u16) -> bool {
+    matches!(vk, VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN)
+}
+
+fn holds_menu_modifier(state: &KeyState) -> bool {
+    state.modifiers.iter().any(|vk| is_menu_modifier(*vk))
+}
+
+/// Decides the native fate of a key event after the shortcut machine's
+/// verdict. `modifier_only_menu_binding` is whether the dictation shortcut
+/// is Alt or Windows (with other modifiers) and no key.
+pub(crate) fn settle(
+    state: &mut KeyState,
+    key: NativeKey,
+    verdict: Verdict,
+    modifier_only_menu_binding: bool,
+) -> Action {
+    let modifier = keymap::modifier_flags(key.vk).is_some();
+    if key.down && is_menu_modifier(key.vk) && modifier_only_menu_binding {
+        state.mask_release = true;
+    }
+    if verdict == Verdict::Withhold && holds_menu_modifier(state) {
+        // The app saw Alt or Windows down but not this key: alone, their
+        // release would read as a tap.
+        state.mask_release = true;
+    }
+    if !modifier && key.down && verdict == Verdict::Pass {
+        // The app sees a real chord now.
+        state.mask_release = false;
+    }
+    if !key.down && is_menu_modifier(key.vk) && state.mask_release {
+        if !holds_menu_modifier(state) {
+            state.mask_release = false;
+        }
+        return Action::Mask;
+    }
+    match verdict {
+        Verdict::Withhold => Action::Withhold,
+        Verdict::Pass => Action::Pass,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_settings::{LEFT_OPTION_MASK, OPTION_KEY_MASK};
+    use crate::suppression::hook::Verdict;
+
+    fn key(vk: u16, down: bool) -> NativeKey {
+        NativeKey {
+            vk,
+            scan: 0,
+            extended: false,
+            down,
+        }
+    }
+
+    #[test]
+    fn modifiers_become_flag_changes_and_their_repeats_vanish() {
+        let mut state = KeyState::default();
+        let (event, _) = translate(&mut state, key(VK_LMENU, true)).unwrap();
+        assert!(
+            matches!(event, InputEvent::Flags(flags) if flags == OPTION_KEY_MASK | LEFT_OPTION_MASK)
+        );
+        assert!(translate(&mut state, key(VK_LMENU, true)).is_none());
+        let (event, _) = translate(&mut state, key(VK_LMENU, false)).unwrap();
+        assert!(matches!(event, InputEvent::Flags(0)));
+    }
+
+    #[test]
+    fn altgr_synthesized_control_is_not_a_control_press() {
+        let mut state = KeyState::default();
+        let altgr_control = NativeKey {
+            vk: VK_LCONTROL,
+            scan: 0x21D,
+            extended: false,
+            down: true,
+        };
+        assert!(translate(&mut state, altgr_control).is_none());
+        assert!(state.modifiers.is_empty());
+    }
+
+    #[test]
+    fn a_held_key_repeats_without_a_second_press() {
+        let mut state = KeyState::default();
+        let v = u16::from(b'V');
+        assert!(!translate(&mut state, key(v, true)).unwrap().1);
+        assert!(translate(&mut state, key(v, true)).unwrap().1);
+        assert!(!translate(&mut state, key(v, false)).unwrap().1);
+        assert!(!translate(&mut state, key(v, true)).unwrap().1);
+    }
+
+    #[test]
+    fn a_lone_alt_shortcut_masks_its_release() {
+        let mut state = KeyState::default();
+        let press = key(VK_LMENU, true);
+        translate(&mut state, press);
+        assert_eq!(settle(&mut state, press, Verdict::Pass, true), Action::Pass);
+        let release = key(VK_LMENU, false);
+        translate(&mut state, release);
+        assert_eq!(
+            settle(&mut state, release, Verdict::Pass, true),
+            Action::Mask
+        );
+        assert!(!state.mask_release);
+    }
+
+    #[test]
+    fn alt_used_for_a_real_chord_is_released_normally() {
+        let mut state = KeyState::default();
+        let press = key(VK_LMENU, true);
+        translate(&mut state, press);
+        settle(&mut state, press, Verdict::Pass, true);
+        let tab = key(0x09, true);
+        translate(&mut state, tab);
+        assert_eq!(settle(&mut state, tab, Verdict::Pass, true), Action::Pass);
+        let release = key(VK_LMENU, false);
+        translate(&mut state, release);
+        assert_eq!(
+            settle(&mut state, release, Verdict::Pass, true),
+            Action::Pass
+        );
+    }
+
+    #[test]
+    fn a_withheld_chord_key_masks_the_alt_release() {
+        let mut state = KeyState::default();
+        let press = key(VK_LMENU, true);
+        translate(&mut state, press);
+        assert_eq!(
+            settle(&mut state, press, Verdict::Pass, false),
+            Action::Pass
+        );
+        let v = key(u16::from(b'V'), true);
+        translate(&mut state, v);
+        assert_eq!(
+            settle(&mut state, v, Verdict::Withhold, false),
+            Action::Withhold
+        );
+        let release = key(VK_LMENU, false);
+        translate(&mut state, release);
+        assert_eq!(
+            settle(&mut state, release, Verdict::Pass, false),
+            Action::Mask
+        );
+    }
+
+    #[test]
+    fn without_a_menu_shortcut_alt_taps_reach_the_system() {
+        let mut state = KeyState::default();
+        let press = key(VK_LMENU, true);
+        translate(&mut state, press);
+        settle(&mut state, press, Verdict::Pass, false);
+        let release = key(VK_LMENU, false);
+        translate(&mut state, release);
+        assert_eq!(
+            settle(&mut state, release, Verdict::Pass, false),
+            Action::Pass
+        );
+    }
+}

@@ -60,7 +60,7 @@ pub struct ActivationObserver {
 }
 
 impl ActivationObserver {
-    pub fn start(callback: impl Fn() + 'static) -> Self {
+    pub fn start(callback: impl Fn() + Send + 'static) -> Self {
         autoreleasepool(|_| {
             let center = NSWorkspace::sharedWorkspace().notificationCenter();
             // SAFETY: AppKit's notification name is an immutable static.

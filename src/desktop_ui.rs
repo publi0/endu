@@ -1318,7 +1318,7 @@ fn label_probes(_: &str) -> (Div, Div) {
 
 /// GPUI's test text system gives every character 0.6 em, so the layout test
 /// measures labels with AppKit's system font, the one GPUI renders with.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn system_text_width(text: &str, size: f32) -> f32 {
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{NSFont, NSFontAttributeName, NSStringDrawing};
@@ -1333,6 +1333,12 @@ pub(crate) fn system_text_width(text: &str, size: f32) -> f32 {
             .width
             .ceil() as f32
     }
+}
+
+/// Elsewhere the layout test assumes a wide face: 0.62 em per character.
+#[cfg(all(test, not(target_os = "macos")))]
+pub(crate) fn system_text_width(text: &str, size: f32) -> f32 {
+    (text.chars().count() as f32 * size * 0.62).ceil()
 }
 
 pub(crate) fn compact_panel() -> Div {

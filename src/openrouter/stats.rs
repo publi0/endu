@@ -973,15 +973,7 @@ mod tests {
     use super::*;
 
     fn local_noon(year: i32, month: i32, day: i32) -> i64 {
-        // SAFETY: zero initializes every tm field before normalization by libc.
-        let mut parts: libc::tm = unsafe { std::mem::zeroed() };
-        parts.tm_year = year - 1900;
-        parts.tm_mon = month - 1;
-        parts.tm_mday = day;
-        parts.tm_hour = 12;
-        parts.tm_isdst = -1;
-        // SAFETY: parts is a valid writable local calendar structure.
-        unsafe { libc::mktime(&mut parts) as i64 }
+        crate::platform::time::local_timestamp(year, month, day, 12, 0)
     }
 
     fn attempt(
@@ -1685,16 +1677,7 @@ mod tests {
         }
 
         fn local_time(year: i32, month: i32, day: i32, hour: i32) -> i64 {
-            // SAFETY: all fields are initialized before passing the local time to libc.
-            let mut parts: libc::tm = unsafe { std::mem::zeroed() };
-            parts.tm_year = year - 1900;
-            parts.tm_mon = month - 1;
-            parts.tm_mday = day;
-            parts.tm_hour = hour;
-            parts.tm_min = 30;
-            parts.tm_isdst = -1;
-            // SAFETY: parts points to an initialized, valid local calendar time.
-            unsafe { libc::mktime(&mut parts) as i64 }
+            crate::platform::time::local_timestamp(year, month, day, hour, 30)
         }
 
         let now = local_time(2026, 11, 1, 23);
