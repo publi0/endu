@@ -204,7 +204,7 @@ impl Render for ProvidersView {
                     .mb_3()
                     .text_size(px(11.0))
                     .text_color(rgb(MUTED))
-                    .child(t("Keys added here are stored in the macOS Keychain.")),
+                    .child(crate::platform::text::provider_keys_note()),
             )
             .child(settings_panel().children(self.keys.iter().enumerate().map(
                 |(index, (_, key))| {

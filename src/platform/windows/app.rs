@@ -98,3 +98,6 @@ pub fn play_alert(_sound: &str, volume: f32) {
         let _ = unsafe { MessageBeep(MB_ICONHAND) };
     }
 }
+
+/// Windows has no Dock; its taskbar shows open windows only.
+pub const HAS_DOCK: bool = false;

@@ -15,6 +15,8 @@ pub mod app {
 
     pub fn attach_parent_console() {}
 
+    pub const HAS_DOCK: bool = false;
+
     pub fn play_alert(_sound: &str, _volume: f32) {}
 
     pub fn reduce_motion() -> bool {
@@ -94,8 +96,14 @@ pub mod keycaps {
     }
 }
 
+/// Until a port names its own places, other targets keep the macOS wording.
+#[path = "macos/text.rs"]
+pub mod text;
+
 pub mod permissions {
     use crate::onboarding::PermissionState;
+
+    pub const SYSTEM_GRANTS: bool = false;
 
     // Windows and Linux have no Input Monitoring or Accessibility grants for
     // desktop apps; a denied microphone surfaces when capture opens.

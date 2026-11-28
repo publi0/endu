@@ -1534,6 +1534,38 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Auto-paste paused. Use Paste Last Dictation in the\ntray menu to insert the text in the app you choose.",
         "Colagem automática pausada. Use Colar último ditado no\nmenu da bandeja para inserir o texto no app escolhido.",
     ),
+    (
+        "Add a key in Providers, then choose its models in Models. Keys stay in Windows Credential Manager.",
+        "Adicione uma chave em Provedores e escolha os modelos em Modelos. As chaves ficam no Gerenciador de Credenciais do Windows.",
+    ),
+    (
+        "Keys added here are stored in Windows Credential Manager.",
+        "As chaves adicionadas aqui ficam no Gerenciador de Credenciais do Windows.",
+    ),
+    (
+        "Move to Credential Manager",
+        "Mover para o Gerenciador de Credenciais",
+    ),
+    (
+        "Stored in Windows Credential Manager, never in a file",
+        "Guardada no Gerenciador de Credenciais do Windows, nunca num arquivo",
+    ),
+    (
+        "Read from openrouter.json in plain text; moving it to Credential Manager is safer",
+        "Lida do openrouter.json em texto puro; movê-la para o Gerenciador de Credenciais é mais seguro",
+    ),
+    (
+        "Uses Windows Credential Manager",
+        "Usa o Gerenciador de Credenciais do Windows",
+    ),
+    (
+        "Pastes the most recent transcript again; also in the tray menu",
+        "Cola de novo a transcrição mais recente; também no menu da bandeja",
+    ),
+    (
+        "Top or bottom of the visible display area, clear of the taskbar.",
+        "Em cima ou embaixo da área visível da tela, longe da barra de tarefas.",
+    ),
     ("Import / export", "Importar / exportar"),
     ("older records excluded", "registros antigos excluídos"),
     ("transcribing", "transcrevendo"),

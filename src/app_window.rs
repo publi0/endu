@@ -2204,7 +2204,7 @@ impl AppWindow {
                     settings_panel().child(
                         self.setting_row(SettingControl::PasteLast,
                             t("Paste last dictation"),
-                            t("Pastes the most recent transcript again; also in the menu bar"),
+                            crate::platform::text::paste_last_hint(),
                             div()
                                 .flex()
                                 .items_center()
@@ -2272,7 +2272,7 @@ impl AppWindow {
                                     .child(error),
                             )
                         })
-                        .child(
+                        .when(crate::platform::app::HAS_DOCK, |panel| panel.child(
                             self.setting_row(SettingControl::Dock,
                                 t("Show Dock icon"),
                                 t("When off, Endu lives in the menu bar while this window is closed"),
@@ -2288,7 +2288,7 @@ impl AppWindow {
                                         .set_enabled(this.settings.show_dock_icon);
                                 }
                             })),
-                        )
+                        ))
                         ,
                 )
                 .child(settings_section_label(t("Sounds")))

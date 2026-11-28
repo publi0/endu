@@ -1300,7 +1300,10 @@ impl OpenRouterSettings {
                         .on_click(cx.listener(|this, _, _, cx| this.test_key(cx)))
                         .into_any_element(),
                     button(
-                        self.action_label(KeyOperation::Move, t("Move to Keychain")),
+                        self.action_label(
+                            KeyOperation::Move,
+                            crate::platform::text::move_to_store(),
+                        ),
                         true,
                     )
                     .id("openrouter-move-key")
@@ -1377,12 +1380,10 @@ impl OpenRouterSettings {
         }
         match &self.key_status {
             None => t("Looking for this provider’s key…"),
-            Some(KeyStatus::Keychain(_)) => t("Stored in the macOS Keychain, never in a file"),
-            Some(KeyStatus::ConfigFile) => {
-                t("Read from openrouter.json in plain text; moving it to the Keychain is safer")
-            }
+            Some(KeyStatus::Keychain(_)) => crate::platform::text::stored_note(),
+            Some(KeyStatus::ConfigFile) => crate::platform::text::plaintext_note(),
             Some(KeyStatus::Environment) => t("Set by the environment; it overrides any saved key"),
-            Some(KeyStatus::Missing) => t("Uses your macOS Keychain"),
+            Some(KeyStatus::Missing) => crate::platform::text::uses_store(),
         }
         .into()
     }

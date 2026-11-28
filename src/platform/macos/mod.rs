@@ -20,4 +20,5 @@ pub mod permission_guide;
 pub mod permissions;
 pub mod recording_environment;
 pub mod status_item;
+pub mod text;
 pub mod update_check;

@@ -101,3 +101,6 @@ pub fn play_alert(sound: &str, volume: f32) {
         });
     }
 }
+
+/// Whether the platform has a Dock icon to show or hide.
+pub const HAS_DOCK: bool = true;

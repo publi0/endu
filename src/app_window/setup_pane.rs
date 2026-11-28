@@ -66,7 +66,7 @@ impl AppWindow {
                                 .pl_3()
                                 .child(settings_copy(
                                     t("Connect a provider to start dictating"),
-                                    t("Add a key in Providers, then choose its models in Models. Keys stay in your Keychain."),
+                                    crate::platform::text::keys_stay_note(),
                                 )),
                         )
                         .child(
@@ -166,7 +166,9 @@ impl AppWindow {
                 action.into_any_element(),
             ));
         }
-        if status.input_monitoring == PermissionState::Ready {
+        if !crate::platform::permissions::SYSTEM_GRANTS {
+            // Windows asks no grant to observe input or paste.
+        } else if status.input_monitoring == PermissionState::Ready {
             permission_rows.push(granted(
                 1,
                 t("Input Monitoring"),
@@ -188,7 +190,8 @@ impl AppWindow {
                     .into_any_element(),
             ));
         }
-        if status.accessibility == PermissionState::Ready {
+        if !crate::platform::permissions::SYSTEM_GRANTS {
+        } else if status.accessibility == PermissionState::Ready {
             permission_rows.push(granted(
                 2,
                 t("Accessibility"),

@@ -690,7 +690,7 @@ impl Render for HudSettingsView {
                     .child(self.row(
                         Section::Position,
                         t("Screen edge"),
-                        t("Top or bottom of the visible display area, clear of the Dock."),
+                        crate::platform::text::hud_position_note(),
                         position,
                     ))
                     .child(self.row(Section::Screen, t("Display"), display_note, screen))

@@ -45,3 +45,6 @@ pub fn open_permission_settings(permission: &str) {
         util::open_uri("ms-settings:privacy-microphone");
     }
 }
+
+/// Windows asks no grant for input observation or synthetic keys.
+pub const SYSTEM_GRANTS: bool = false;

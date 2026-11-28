@@ -21,6 +21,7 @@ pub mod paste_notice;
 pub mod permissions;
 pub mod recording_environment;
 pub mod status_item;
+pub mod text;
 mod util;
 
 pub use super::fallback::{clamshell, permission_guide, update_check};

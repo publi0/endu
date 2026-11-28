@@ -125,6 +125,9 @@ unsafe extern "C" {
     safe fn IOHIDCheckAccess(request: u32) -> u32;
 }
 
+/// macOS asks the user to grant Input Monitoring and Accessibility.
+pub const SYSTEM_GRANTS: bool = true;
+
 #[cfg(test)]
 mod tests {
     use super::*;
