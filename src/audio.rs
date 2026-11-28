@@ -1559,7 +1559,7 @@ fn input_transport(device: &Device) -> InputTransport {
             let data_source = read_u32(device_id, DATA_SOURCE_SELECTOR, INPUT_SCOPE, None, 0);
             // A headphone-jack microphone is built in but stays on with the
             // lid closed.
-            if crate::clamshell::is_lid_switched_microphone(id.id(), data_source) {
+            if crate::platform::clamshell::is_lid_switched_microphone(id.id(), data_source) {
                 InputTransport::BuiltIn
             } else {
                 InputTransport::Other

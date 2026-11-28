@@ -2,5 +2,9 @@
 
 pub mod app;
 pub mod appearance;
+pub mod clamshell;
+pub mod dictation_hud;
+pub mod foreground;
 pub mod keyboard;
 pub mod permissions;
+pub mod recording_environment;

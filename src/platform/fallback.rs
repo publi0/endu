@@ -49,3 +49,100 @@ pub mod permissions {
 
     pub fn open_permission_settings(_permission: &str) {}
 }
+
+pub mod clamshell {
+    /// Whether a laptop lid is closed; read as open until a port knows.
+    pub fn closed() -> bool {
+        false
+    }
+
+    pub fn watch() {}
+}
+
+pub mod recording_environment {
+    use crate::volume_fade::{VolumeDevice, VolumeState};
+
+    /// Keeps the system awake while held. No-op until a port implements it.
+    pub struct PreventSleep;
+
+    impl PreventSleep {
+        pub fn start() -> std::io::Result<Self> {
+            Err(std::io::Error::other(
+                "idle-sleep prevention is not available on this platform yet",
+            ))
+        }
+    }
+
+    /// The default output device's volume; unavailable until a port.
+    pub struct OutputVolume;
+
+    impl OutputVolume {
+        pub fn default_output() -> Option<Self> {
+            None
+        }
+    }
+
+    impl VolumeDevice for OutputVolume {
+        fn is_current_output(&mut self) -> bool {
+            false
+        }
+        fn read(&mut self) -> Option<VolumeState> {
+            None
+        }
+        fn write(&mut self, _volume: f32) -> bool {
+            false
+        }
+    }
+
+    #[derive(Debug, Default)]
+    pub struct PausedMedia;
+
+    impl PausedMedia {
+        pub fn is_empty(&self) -> bool {
+            true
+        }
+
+        pub fn clear(&mut self) {}
+    }
+
+    pub fn pause_media() -> PausedMedia {
+        PausedMedia
+    }
+
+    pub fn resume_media(_paused: &PausedMedia) {}
+}
+
+pub mod foreground {
+    use color_eyre::eyre::{Result, bail};
+
+    /// A running application instance.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Application;
+
+    impl Application {
+        pub fn capture() -> Result<Self> {
+            bail!("foreground application tracking is not available on this platform yet")
+        }
+
+        pub fn current_process_id(&self) -> Option<i32> {
+            None
+        }
+
+        pub fn bundle_path(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        pub fn name(&self) -> Option<String> {
+            None
+        }
+    }
+
+    /// Calls back whenever another application becomes active.
+    pub struct ActivationObserver;
+
+    impl ActivationObserver {
+        pub fn start(_callback: impl Fn() + 'static) -> Self {
+            Self
+        }
+    }
+}

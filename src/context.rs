@@ -1,6 +1,5 @@
 //! The foreground application, recorded with each History entry.
 
-use std::ptr::NonNull;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TrySendError};
@@ -10,61 +9,42 @@ use std::thread;
 #[cfg(test)]
 use std::time::Duration;
 
-use block2::RcBlock;
-use color_eyre::eyre::{Result, eyre};
-use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{
-    NSRunningApplication, NSWorkspace, NSWorkspaceDidActivateApplicationNotification,
-};
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
+use color_eyre::eyre::Result;
+#[cfg(test)]
+use color_eyre::eyre::eyre;
 
 use crate::doorbell::Doorbell;
+use crate::platform::foreground;
 
-/// A retained application instance, not just a display name or reusable PID.
-/// NSRunningApplication's equality is the SDK's supported identity comparison.
+/// A specific running application instance, not just a display name or a
+/// reusable process id; the platform defines what identifies it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ForegroundApplication {
-    Native(Retained<NSRunningApplication>),
+    Native(foreground::Application),
     #[cfg(test)]
     Test(u64),
 }
 
 impl ForegroundApplication {
     fn capture() -> Result<Self> {
-        autoreleasepool(|_| {
-            NSWorkspace::sharedWorkspace()
-                .frontmostApplication()
-                .map(Self::Native)
-                .ok_or_else(|| eyre!("macOS did not report a foreground application"))
-        })
+        foreground::Application::capture().map(Self::Native)
     }
 
+    /// The process id, only while this instance is still the foreground
+    /// application.
     pub fn current_process_id(&self) -> Option<i32> {
-        autoreleasepool(|_| {
-            if Self::capture().ok().as_ref() != Some(self) {
-                return None;
-            }
-            match self {
-                Self::Native(application) if !application.isTerminated() => {
-                    let pid = application.processIdentifier();
-                    (pid > 0).then_some(pid)
-                }
-                _ => None,
-            }
-        })
+        match self {
+            Self::Native(application) => application.current_process_id(),
+            #[cfg(test)]
+            Self::Test(_) => None,
+        }
     }
 
-    /// The application's bundle directory, for inspecting its embedded
-    /// frameworks. Reads only metadata macOS already holds.
+    /// The application's install directory (its bundle on macOS), for
+    /// inspecting the frameworks it embeds.
     pub fn bundle_path(&self) -> Option<std::path::PathBuf> {
         match self {
-            Self::Native(application) => autoreleasepool(|_| {
-                application
-                    .bundleURL()?
-                    .path()
-                    .map(|path| path.to_string().into())
-            }),
+            Self::Native(application) => application.bundle_path(),
             #[cfg(test)]
             Self::Test(_) => None,
         }
@@ -72,7 +52,7 @@ impl ForegroundApplication {
 
     fn name(&self) -> Option<String> {
         match self {
-            Self::Native(application) => application.localizedName().map(|name| name.to_string()),
+            Self::Native(application) => application.name(),
             #[cfg(test)]
             Self::Test(_) => Some("Test application".into()),
         }
@@ -85,11 +65,9 @@ pub struct ContextSnapshot {
     pub target: Option<ForegroundApplication>,
 }
 
-type ObserverToken = Retained<ProtocolObject<dyn NSObjectProtocol>>;
-
 pub struct ContextMonitor {
     pub updates: Receiver<ContextSnapshot>,
-    observer: Option<(Retained<NSNotificationCenter>, ObserverToken)>,
+    observer: Option<foreground::ActivationObserver>,
     #[cfg(test)]
     stop: Option<Arc<AtomicBool>>,
 }
@@ -125,17 +103,7 @@ impl ContextMonitor {
             }
         };
         capture_and_publish();
-        let observer = autoreleasepool(|_| {
-            let center = NSWorkspace::sharedWorkspace().notificationCenter();
-            // SAFETY: AppKit's notification name is an immutable static.
-            let name = unsafe { NSWorkspaceDidActivateApplicationNotification };
-            let callback = RcBlock::new(move |_: NonNull<NSNotification>| capture_and_publish());
-            // SAFETY: The observer is removed on Drop before the monitor ends.
-            let token = unsafe {
-                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &callback)
-            };
-            (center, token)
-        });
+        let observer = foreground::ActivationObserver::start(capture_and_publish);
         Self {
             updates,
             observer: Some(observer),
@@ -217,10 +185,8 @@ fn publish_context_and_wake(
 
 impl Drop for ContextMonitor {
     fn drop(&mut self) {
-        if let Some((center, token)) = self.observer.take() {
-            // SAFETY: Token came from this center's addObserver call.
-            unsafe { center.removeObserver(token.as_ref()) };
-        }
+        // Dropping the observer unregisters it.
+        self.observer.take();
         #[cfg(test)]
         if let Some(stop) = &self.stop {
             stop.store(true, Ordering::Release);
@@ -230,12 +196,10 @@ impl Drop for ContextMonitor {
 
 impl ContextSnapshot {
     pub fn capture() -> Result<Self> {
-        autoreleasepool(|_| {
-            let target = ForegroundApplication::capture()?;
-            Ok(Self {
-                application: target.name(),
-                target: Some(target),
-            })
+        let target = ForegroundApplication::capture()?;
+        Ok(Self {
+            application: target.name(),
+            target: Some(target),
         })
     }
 }

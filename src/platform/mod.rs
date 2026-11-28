@@ -18,9 +18,14 @@ pub mod time;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{app, appearance, keyboard, permissions};
+pub use macos::{
+    app, appearance, clamshell, dictation_hud, foreground, keyboard, permissions,
+    recording_environment,
+};
 
 #[cfg(not(target_os = "macos"))]
 mod fallback;
 #[cfg(not(target_os = "macos"))]
-pub use fallback::{app, appearance, keyboard, permissions};
+pub use fallback::{
+    app, appearance, clamshell, foreground, keyboard, permissions, recording_environment,
+};

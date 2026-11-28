@@ -8,9 +8,7 @@ mod app_window;
 mod appearance;
 #[cfg(target_os = "macos")]
 mod audio;
-#[cfg(target_os = "macos")]
 mod clamshell;
-#[cfg(target_os = "macos")]
 mod context;
 #[cfg(target_os = "macos")]
 mod desktop;
@@ -18,7 +16,6 @@ mod desktop;
 mod desktop_ui;
 mod dictation;
 mod dictation_audio;
-#[cfg(target_os = "macos")]
 mod dictation_indicator;
 mod doorbell;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -63,7 +60,6 @@ mod preferences_transfer;
 mod providers;
 #[cfg(target_os = "macos")]
 mod providers_view;
-#[cfg(target_os = "macos")]
 mod recording_environment;
 mod recording_recovery;
 #[cfg(target_os = "macos")]
@@ -80,7 +76,6 @@ mod update_check;
 mod vocabulary;
 #[cfg(target_os = "macos")]
 mod vocabulary_view;
-#[cfg(target_os = "macos")]
 mod volume_fade;
 
 use std::sync::atomic::AtomicBool;

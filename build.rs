@@ -48,7 +48,7 @@ fn compile_opus_encoder() {
 fn compile_indicator_shader() {
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let output_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let source = manifest_dir.join("src/dictation_indicator.metal");
+    let source = manifest_dir.join("src/platform/macos/dictation_indicator.metal");
     let air = output_dir.join("dictation_indicator.air");
     let library = output_dir.join("dictation_indicator.metallib");
     println!("cargo:rerun-if-changed={}", source.display());
