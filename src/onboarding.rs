@@ -1,12 +1,7 @@
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
-use std::process::Command;
 
-use block2::RcBlock;
-use objc2::msg_send;
-use objc2::runtime::{AnyClass, Bool};
-use objc2_foundation::NSString;
+pub use crate::platform::permissions::{open_permission_settings, request_microphone};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PermissionState {
@@ -109,13 +104,12 @@ pub(crate) fn completion_recorded_at(directory: &Path) -> bool {
 
 pub(crate) fn record_pending_at(directory: &Path) -> color_eyre::Result<()> {
     fs::create_dir_all(directory)?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(directory.join("onboarding-pending"))?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let path = directory.join("onboarding-pending");
+    let file = crate::platform::fs::owner_only(
+        OpenOptions::new().create(true).truncate(false).write(true),
+    )
+    .open(&path)?;
+    crate::platform::fs::restrict_to_owner(&path)?;
     file.sync_all()?;
     File::open(directory)?.sync_all()?;
     Ok(())
@@ -125,13 +119,10 @@ pub(crate) fn record_completion_at(directory: &Path) -> color_eyre::Result<()> {
     fs::create_dir_all(directory)?;
     let destination = directory.join("onboarding-complete");
     let temporary = directory.join(".onboarding-complete.tmp");
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let file =
+        crate::platform::fs::owner_only(OpenOptions::new().create(true).truncate(true).write(true))
+            .open(&temporary)?;
+    crate::platform::fs::restrict_to_owner(&temporary)?;
     file.sync_all()?;
     fs::rename(temporary, destination)?;
     File::open(directory)?.sync_all()?;
@@ -145,117 +136,14 @@ pub fn status() -> SetupStatus {
 }
 
 pub fn status_with_api_key(api_key: bool) -> SetupStatus {
+    use crate::platform::permissions;
     SetupStatus {
-        microphone: microphone_state(),
-        input_monitoring: settings(input_monitoring_granted()),
-        accessibility: settings(accessibility_granted()),
+        microphone: permissions::microphone(),
+        input_monitoring: permissions::input_monitoring(),
+        accessibility: permissions::accessibility(),
         api_key,
     }
 }
-
-pub fn request_microphone() {
-    let Some(class) = AnyClass::get(c"AVCaptureDevice") else {
-        tracing::error!("AVCaptureDevice is unavailable");
-        return;
-    };
-    let handler = RcBlock::new(|granted: Bool| {
-        tracing::info!(
-            granted = granted.as_bool(),
-            "microphone permission request finished"
-        );
-    });
-    unsafe {
-        let _: () = msg_send![
-            class,
-            requestAccessForMediaType: &*AVMediaTypeAudio,
-            completionHandler: &*handler
-        ];
-    }
-}
-
-pub fn open_permission_settings(permission: &str) {
-    let pane = match permission {
-        "microphone" => "Privacy_Microphone",
-        "input" => "Privacy_ListenEvent",
-        "accessibility" => "Privacy_Accessibility",
-        _ => "Privacy",
-    };
-    match Command::new("/usr/bin/open")
-        .arg(format!(
-            "x-apple.systempreferences:com.apple.preference.security?{pane}"
-        ))
-        .spawn()
-    {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(error) => {
-            tracing::error!(%error, "could not open Privacy & Security settings");
-        }
-    }
-}
-
-fn microphone_state() -> PermissionState {
-    let Some(class) = AnyClass::get(c"AVCaptureDevice") else {
-        return PermissionState::NeedsRequest;
-    };
-    let status: isize =
-        unsafe { msg_send![class, authorizationStatusForMediaType: &*AVMediaTypeAudio] };
-    microphone_authorization_state(status)
-}
-
-const fn settings(value: bool) -> PermissionState {
-    if value {
-        PermissionState::Ready
-    } else {
-        PermissionState::NeedsSettings
-    }
-}
-
-const fn microphone_authorization_state(status: isize) -> PermissionState {
-    match status {
-        0 => PermissionState::NeedsRequest,
-        3 => PermissionState::Ready,
-        _ => PermissionState::NeedsSettings,
-    }
-}
-
-#[link(name = "AVFoundation", kind = "framework")]
-unsafe extern "C" {
-    static AVMediaTypeAudio: *const NSString;
-}
-
-/// The CoreGraphics preflights keep answering "denied" for the life of the
-/// process after the user grants access in System Settings, which forced a
-/// relaunch. The Accessibility and IOHID checks read the current grant.
-fn accessibility_granted() -> bool {
-    AXIsProcessTrusted() || CGPreflightPostEventAccess()
-}
-
-fn input_monitoring_granted() -> bool {
-    const LISTEN_EVENT: u32 = 1;
-    const GRANTED: u32 = 0;
-    IOHIDCheckAccess(LISTEN_EVENT) == GRANTED || CGPreflightListenEventAccess()
-}
-
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    safe fn CGPreflightListenEventAccess() -> bool;
-    safe fn CGPreflightPostEventAccess() -> bool;
-}
-
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    safe fn AXIsProcessTrusted() -> bool;
-}
-
-#[link(name = "IOKit", kind = "framework")]
-unsafe extern "C" {
-    safe fn IOHIDCheckAccess(request: u32) -> u32;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,19 +168,6 @@ mod tests {
         status.input_monitoring = PermissionState::Ready;
         status.accessibility = PermissionState::NeedsSettings;
         assert!(!status.ready());
-    }
-
-    #[test]
-    fn denied_microphone_permission_requires_system_settings() {
-        assert_eq!(
-            microphone_authorization_state(0),
-            PermissionState::NeedsRequest
-        );
-        assert_eq!(
-            microphone_authorization_state(2),
-            PermissionState::NeedsSettings
-        );
-        assert_eq!(microphone_authorization_state(3), PermissionState::Ready);
     }
 
     #[test]
@@ -336,8 +211,10 @@ mod tests {
         assert_eq!(warning[0].action, PermissionAction::OpenMicrophoneSettings);
     }
 
+    #[cfg(unix)]
     #[test]
     fn existing_rust_settings_migrate_onboarding_completion() {
+        use std::os::unix::fs::PermissionsExt;
         let directory =
             std::env::temp_dir().join(format!("hex-onboarding-migration-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);

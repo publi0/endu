@@ -49,32 +49,15 @@ impl Appearance {
     /// Overrides the application's appearance; System clears the override.
     /// Must run on the main thread; elsewhere it does nothing.
     pub fn apply_to_application(self) {
-        use objc2_app_kit::{
-            NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-        };
-        let Some(mtm) = objc2::MainThreadMarker::new() else {
-            return;
-        };
-        let name = match self {
+        crate::platform::appearance::set_application_appearance(match self {
             Self::System => None,
-            // SAFETY: AppKit's appearance names are immutable framework constants.
-            Self::Light => Some(unsafe { NSAppearanceNameAqua }),
-            Self::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
-        };
-        let appearance = name.and_then(NSAppearance::appearanceNamed);
-        NSApplication::sharedApplication(mtm).setAppearance(appearance.as_deref());
+            Self::Light => Some(false),
+            Self::Dark => Some(true),
+        });
     }
 }
 
-/// The system-wide appearance, independent of Hex's own override. The global
-/// `AppleInterfaceStyle` default is "Dark" in dark mode and absent otherwise,
-/// including while macOS switches automatically.
-pub fn system_is_dark() -> bool {
-    use objc2_foundation::{NSString, NSUserDefaults};
-    NSUserDefaults::standardUserDefaults()
-        .stringForKey(&NSString::from_str("AppleInterfaceStyle"))
-        .is_some_and(|style| style.to_string().eq_ignore_ascii_case("dark"))
-}
+pub use crate::platform::appearance::system_is_dark;
 
 #[cfg(test)]
 mod tests {

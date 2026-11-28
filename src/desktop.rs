@@ -129,8 +129,8 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
     shutdown.store(false, Ordering::Relaxed);
     // Observing first means a source change during startup still rebuilds
     // the snapshot.
-    crate::keyboard::observe_layout_changes(mtm);
-    crate::keyboard::initialize_layout()?;
+    crate::platform::keyboard::observe_layout_changes(mtm);
+    crate::platform::keyboard::initialize_layout()?;
     if listener.is_some() {
         // Lid changes re-resolve the microphone; previews never observe it.
         crate::clamshell::watch();

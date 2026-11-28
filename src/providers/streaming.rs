@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
@@ -2193,168 +2192,53 @@ fn interleave_address_families(addresses: impl IntoIterator<Item = SocketAddr>) 
     ordered
 }
 
-enum ConnectStart {
-    Connected(TcpStream),
-    Pending(OwnedFd),
-}
-
-struct PendingConnect {
-    fd: OwnedFd,
-    deadline: Instant,
-}
-
-fn start_connect(address: SocketAddr) -> io::Result<ConnectStart> {
-    let domain = match address {
-        SocketAddr::V4(_) => libc::AF_INET,
-        SocketAddr::V6(_) => libc::AF_INET6,
-    };
-    // SAFETY: Standard POSIX socket creation; the descriptor is immediately
-    // wrapped in OwnedFd so every error path closes it automatically.
-    let raw = unsafe { libc::socket(domain, libc::SOCK_STREAM, 0) };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-
-    // Match std::net::TcpStream defaults on macOS: close-on-exec and no SIGPIPE.
-    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let nosigpipe: libc::c_int = 1;
-    if unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_NOSIGPIPE,
-            (&raw const nosigpipe).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0
-        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-
-    let rc = match address {
-        SocketAddr::V4(v4) => {
-            let sockaddr = libc::sockaddr_in {
-                sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
-                sin_family: libc::AF_INET as libc::sa_family_t,
-                sin_port: v4.port().to_be(),
-                sin_addr: libc::in_addr {
-                    s_addr: u32::from_ne_bytes(v4.ip().octets()),
-                },
-                sin_zero: [0; 8],
-            };
-            unsafe {
-                libc::connect(
-                    fd.as_raw_fd(),
-                    (&raw const sockaddr).cast(),
-                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                )
-            }
-        }
-        SocketAddr::V6(v6) => {
-            let sockaddr = libc::sockaddr_in6 {
-                sin6_len: std::mem::size_of::<libc::sockaddr_in6>() as u8,
-                sin6_family: libc::AF_INET6 as libc::sa_family_t,
-                sin6_port: v6.port().to_be(),
-                sin6_flowinfo: v6.flowinfo().to_be(),
-                sin6_addr: libc::in6_addr {
-                    s6_addr: v6.ip().octets(),
-                },
-                sin6_scope_id: v6.scope_id(),
-            };
-            unsafe {
-                libc::connect(
-                    fd.as_raw_fd(),
-                    (&raw const sockaddr).cast(),
-                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                )
-            }
-        }
-    };
-
-    if rc == 0 {
-        let stream = TcpStream::from(fd);
-        stream.set_nonblocking(false)?;
-        return Ok(ConnectStart::Connected(stream));
-    }
-    let error = io::Error::last_os_error();
-    if matches!(
-        error.raw_os_error(),
-        Some(libc::EINPROGRESS) | Some(libc::EALREADY)
-    ) {
-        Ok(ConnectStart::Pending(fd))
-    } else {
-        Err(error)
-    }
-}
-
-fn socket_connect_error(fd: &OwnedFd) -> io::Result<Option<io::Error>> {
-    let mut code: libc::c_int = 0;
-    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    if unsafe {
-        libc::getsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_ERROR,
-            (&raw mut code).cast(),
-            &raw mut len,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((code != 0).then(|| io::Error::from_raw_os_error(code)))
-}
-
 /// Connects using Happy Eyeballs (RFC 8305) over an already-interleaved
 /// IPv6-first address list: starts IPv6 immediately, races the next address in
-/// parallel after `stagger` (or right away on immediate refusal), and returns
-/// the first established socket while closing all others.
+/// parallel after `stagger` (or right away once the latest attempt fails), and
+/// returns the first established socket. Attempts run on short-lived threads
+/// with blocking, time-bounded connects, so the same code serves every OS; a
+/// losing attempt closes its socket when its thread finishes.
 fn connect_happy_eyeballs(
     addresses: &[SocketAddr],
     deadline: Instant,
     control: &SessionControl,
     stagger: Duration,
 ) -> Result<TcpStream> {
+    let (results_tx, results) = mpsc::channel::<(usize, io::Result<TcpStream>)>();
     let mut next_index = 0usize;
     let mut next_start = Instant::now();
-    let mut in_flight: Vec<PendingConnect> = Vec::with_capacity(addresses.len());
+    let mut in_flight = 0usize;
     let mut last_error = ErrorKind::Network;
 
     loop {
         control.check(deadline)?;
         let now = Instant::now();
-
-        while next_index < addresses.len() && (in_flight.is_empty() || now >= next_start) {
-            let address = addresses[next_index];
+        if next_index < addresses.len() && (in_flight == 0 || now >= next_start) {
+            let index = next_index;
             next_index += 1;
-            match start_connect(address) {
-                Ok(ConnectStart::Connected(stream)) => return Ok(stream),
-                Ok(ConnectStart::Pending(fd)) => {
-                    let attempt_deadline = (now + CONNECT_ATTEMPT_TIMEOUT).min(deadline);
-                    in_flight.push(PendingConnect {
-                        fd,
-                        deadline: attempt_deadline,
-                    });
+            let address = addresses[index];
+            let timeout = CONNECT_ATTEMPT_TIMEOUT
+                .min(deadline.saturating_duration_since(now))
+                .max(Duration::from_millis(1));
+            let results_tx = results_tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name("endu-connect".into())
+                .spawn(move || {
+                    let _ = results_tx.send((index, TcpStream::connect_timeout(&address, timeout)));
+                });
+            match spawned {
+                Ok(_) => {
+                    in_flight += 1;
                     next_start = now + stagger;
-                    break;
                 }
                 Err(error) => {
                     last_error = connect_error_kind(&error);
                     next_start = now;
                 }
             }
+            continue;
         }
-
-        if in_flight.is_empty() {
+        if in_flight == 0 {
             return Err(failure_kind(
                 "Could not connect to streaming provider.",
                 last_error,
@@ -2365,99 +2249,34 @@ fn connect_happy_eyeballs(
         if next_index < addresses.len() {
             wake_at = wake_at.min(next_start);
         }
-        for attempt in &in_flight {
-            wake_at = wake_at.min(attempt.deadline);
-        }
-        let remaining = wake_at.saturating_duration_since(Instant::now());
-        let wait_ms = if remaining.is_zero() {
-            0
-        } else {
-            remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int
-        };
-
-        let mut pollfds: Vec<libc::pollfd> = in_flight
-            .iter()
-            .map(|attempt| libc::pollfd {
-                fd: attempt.fd.as_raw_fd(),
-                events: libc::POLLOUT,
-                revents: 0,
-            })
-            .collect();
-
-        // SAFETY: `pollfds` is a valid contiguous buffer of `pollfds.len()` descriptors.
-        let ready =
-            unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, wait_ms) };
-        if ready < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(failure_kind(
-                "Could not connect to streaming provider.",
-                connect_error_kind(&error),
-            ));
-        }
-
-        let after = Instant::now();
-        let mut failed_indices = Vec::new();
-        let mut failed_latest = false;
-        if ready > 0 {
-            // Check earlier (higher-priority, IPv6-first) attempts first so a
-            // simultaneous completion keeps the IPv6 preference.
-            for (index, pollfd) in pollfds.iter().enumerate() {
-                if pollfd.revents == 0 {
-                    continue;
-                }
-                let fd = &in_flight[index].fd;
-                let connect_result = if (pollfd.revents & libc::POLLNVAL) != 0 {
-                    Err(io::Error::from_raw_os_error(libc::EBADF))
-                } else {
-                    match socket_connect_error(fd) {
-                        Ok(Some(error)) => Err(error),
-                        Ok(None) if (pollfd.revents & libc::POLLOUT) != 0 => Ok(()),
-                        Ok(None) => Err(io::Error::new(
-                            io::ErrorKind::ConnectionRefused,
-                            "connection failed",
-                        )),
-                        Err(error) => Err(error),
-                    }
-                };
-                match connect_result {
-                    Ok(()) => {
-                        let winner = in_flight.swap_remove(index);
-                        let stream = TcpStream::from(winner.fd);
-                        stream
-                            .set_nonblocking(false)
-                            .map_err(|_| failure("Streaming socket configuration failed."))?;
-                        return Ok(stream);
-                    }
-                    Err(error) => {
-                        last_error = connect_error_kind(&error);
-                        if index + 1 == in_flight.len() {
-                            failed_latest = true;
-                        }
-                        failed_indices.push(index);
+        match results.recv_timeout(wake_at.saturating_duration_since(now)) {
+            Ok((index, Ok(stream))) => {
+                // Prefer the earlier (IPv6-first) address when several
+                // attempts completed together.
+                let mut winner = (index, stream);
+                while let Ok((other, result)) = results.try_recv() {
+                    if let Ok(stream) = result
+                        && other < winner.0
+                    {
+                        winner = (other, stream);
                     }
                 }
+                return Ok(winner.1);
             }
-        }
-
-        for (index, attempt) in in_flight.iter().enumerate() {
-            if attempt.deadline <= after && !failed_indices.contains(&index) {
-                last_error = ErrorKind::Timeout;
-                if index + 1 == in_flight.len() {
-                    failed_latest = true;
+            Ok((index, Err(error))) => {
+                in_flight -= 1;
+                last_error = connect_error_kind(&error);
+                if index + 1 == next_index {
+                    next_start = Instant::now();
                 }
-                failed_indices.push(index);
             }
-        }
-
-        failed_indices.sort_unstable();
-        for index in failed_indices.into_iter().rev() {
-            in_flight.remove(index);
-        }
-        if failed_latest {
-            next_start = after;
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(failure_kind(
+                    "Could not connect to streaming provider.",
+                    last_error,
+                ));
+            }
         }
     }
 }

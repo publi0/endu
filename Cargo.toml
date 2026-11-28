@@ -39,12 +39,16 @@ unicode-segmentation = "1.13.3"
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 time = { version = "0.3.55", features = ["formatting"] }
 
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# Core Text font loading on macOS.
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["font-kit"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["font-kit"] }
 block2 = "0.6.2"
 core-graphics-types = "0.2.0"
 core-video = "0.6.1"
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["font-kit"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["font-kit"] }
 gpui-symbols = { path = "vendor/gpui-symbols", default-features = false, features = ["component", "cache"] }
 metal = "0.33.0"
 objc2 = "0.6.4"

@@ -75,7 +75,6 @@ pub fn logs_dir() -> Result<PathBuf> {
 /// the fresh file starts empty. One retained generation is plenty for
 /// post-mortem work and bounds total disk use.
 fn open_capped_log(path: PathBuf) -> io::Result<File> {
-    use std::os::unix::fs::PermissionsExt;
     const MAX_BYTES: u64 = 8 * 1024 * 1024;
     if let Ok(metadata) = fs::metadata(&path)
         && metadata.len() >= MAX_BYTES
@@ -87,9 +86,7 @@ fn open_capped_log(path: PathBuf) -> io::Result<File> {
     let file = OpenOptions::new().create(true).append(true).open(&path)?;
     // Logs carry full transcripts and provider diagnostics; keep them
     // owner-only regardless of the ambient umask.
-    let mut permissions = fs::metadata(&path)?.permissions();
-    permissions.set_mode(0o600);
-    fs::set_permissions(&path, permissions)?;
+    crate::platform::fs::restrict_to_owner(&path)?;
     Ok(file)
 }
 
@@ -100,13 +97,7 @@ pub fn init_process_logging(shutdown: &'static AtomicBool) -> Result<PathBuf> {
     let log_dir = logs_dir()?;
     fs::create_dir_all(&log_dir)?;
     // The directory holds full transcripts; keep it owner-only too.
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(&log_dir)?.permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&log_dir, permissions)?;
-    }
+    crate::platform::fs::restrict_to_owner(&log_dir)?;
     let process_log = open_capped_log(log_dir.join("process.log"))?;
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("voice_control=info"));
@@ -124,6 +115,7 @@ pub fn init_process_logging(shutdown: &'static AtomicBool) -> Result<PathBuf> {
         .init();
     ctrlc::set_handler(|| {
         shutdown.store(true, Ordering::Relaxed);
+        #[cfg(target_os = "macos")]
         crate::desktop::wake_ui();
     })?;
     Ok(log_dir)

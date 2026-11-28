@@ -8,8 +8,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, RwLock};
 
 use color_eyre::eyre::{Result, eyre};
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use serde::{Deserialize, Serialize};
 
 static COPY_ON_PASTE_FAILURE: AtomicBool = AtomicBool::new(false);
@@ -231,7 +229,7 @@ impl HotkeyBinding {
 }
 
 fn paste_key_code() -> u16 {
-    *PASTE_KEY_CODE.get_or_init(|| crate::keyboard::key_code_for('v').unwrap_or(9))
+    *PASTE_KEY_CODE.get_or_init(|| crate::platform::keyboard::key_code_for('v').unwrap_or(9))
 }
 
 impl HotkeyBinding {
@@ -977,38 +975,7 @@ pub fn dock_icon_visible(show_dock_icon: bool, status_item_available: bool) -> b
     show_dock_icon || !status_item_available
 }
 
-pub fn set_dock_icon_visible(visible: bool) {
-    let Some(mtm) = MainThreadMarker::new() else {
-        tracing::warn!("Dock icon visibility must be changed on the main thread");
-        return;
-    };
-    let application = NSApplication::sharedApplication(mtm);
-    let policy = if visible {
-        NSApplicationActivationPolicy::Regular
-    } else {
-        NSApplicationActivationPolicy::Accessory
-    };
-    if !application.setActivationPolicy(policy) {
-        tracing::warn!(visible, "could not change Dock icon visibility");
-    }
-}
-
-pub fn hide_application() {
-    let Some(marker) = MainThreadMarker::new() else {
-        tracing::warn!("cannot hide Endu outside the main thread");
-        return;
-    };
-    NSApplication::sharedApplication(marker).hide(None);
-}
-
-/// The standard About panel reads the name, version and icon from the bundle.
-pub fn show_about_panel() {
-    let Some(marker) = MainThreadMarker::new() else {
-        tracing::warn!("cannot show the About panel outside the main thread");
-        return;
-    };
-    NSApplication::sharedApplication(marker).orderFrontStandardAboutPanel(None);
-}
+pub use crate::platform::app::{hide_application, set_dock_icon_visible, show_about_panel};
 
 pub(crate) fn path() -> Result<PathBuf> {
     Ok(crate::app_paths::support_dir()?.join("settings.json"))
@@ -1169,6 +1136,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn new_settings_require_onboarding_across_reloads() {
         use crate::onboarding::{completion_recorded_at, record_completion_at};

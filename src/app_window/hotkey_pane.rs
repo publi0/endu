@@ -804,7 +804,8 @@ pub(super) fn hotkey_key(key: &str) -> Result<HotkeyKey, &'static str> {
     if characters.next().is_some() {
         return Err(t("Unsupported key"));
     }
-    let code = crate::keyboard::key_code_for(character).map_err(|_| t("Unsupported key"))?;
+    let code =
+        crate::platform::keyboard::key_code_for(character).map_err(|_| t("Unsupported key"))?;
     Ok(HotkeyKey {
         code,
         label: character.to_uppercase().collect(),

@@ -1,0 +1,51 @@
+//! The `platform` API on targets without a native port yet. Each item keeps
+//! the macOS signature and does the least surprising thing: report nothing
+//! special, change nothing, or fail with a clear error. A Windows or Linux
+//! port replaces this file with a real module; nothing here ships.
+
+pub mod app {
+    pub fn set_dock_icon_visible(_visible: bool) {}
+
+    pub fn hide_application() {}
+
+    pub fn show_about_panel() {}
+}
+
+pub mod appearance {
+    pub fn set_application_appearance(_dark: Option<bool>) {}
+
+    pub fn system_is_dark() -> bool {
+        false
+    }
+}
+
+pub mod keyboard {
+    use color_eyre::eyre::{Result, bail};
+
+    /// The virtual key code that types `character` on the current layout.
+    pub fn key_code_for(character: char) -> Result<u16> {
+        bail!("no keyboard layout support for {character:?} on this platform yet")
+    }
+}
+
+pub mod permissions {
+    use crate::onboarding::PermissionState;
+
+    // Windows and Linux have no Input Monitoring or Accessibility grants for
+    // desktop apps; a denied microphone surfaces when capture opens.
+    pub fn microphone() -> PermissionState {
+        PermissionState::Ready
+    }
+
+    pub fn input_monitoring() -> PermissionState {
+        PermissionState::Ready
+    }
+
+    pub fn accessibility() -> PermissionState {
+        PermissionState::Ready
+    }
+
+    pub fn request_microphone() {}
+
+    pub fn open_permission_settings(_permission: &str) {}
+}

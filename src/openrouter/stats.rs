@@ -942,30 +942,23 @@ fn local_day(seconds: i64) -> String {
 
 /// Calendar arithmetic in the local timezone; a local day can have 23 or 25 hours.
 fn local_day_before(seconds: i64, days: i64) -> String {
-    let time = seconds as libc::time_t;
-    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers reference valid stack values for the call.
-    let converted = unsafe { !libc::localtime_r(&time, &mut parts).is_null() };
-    if !converted {
-        return format!("{}", seconds / 86_400 - days);
+    // Subtracting whole days from the local calendar date is exact; clock
+    // changes only move hours, never which date comes before another.
+    let date = crate::platform::time::local_date(seconds).and_then(|(year, month, day)| {
+        let month = time::Month::try_from(month).ok()?;
+        time::Date::from_calendar_date(year, month, day)
+            .ok()?
+            .checked_sub(time::Duration::days(days))
+    });
+    match date {
+        Some(date) => format!(
+            "{:04}-{:02}-{:02}",
+            date.year(),
+            u8::from(date.month()),
+            date.day()
+        ),
+        None => format!("{}", seconds / 86_400 - days),
     }
-    if days != 0 {
-        parts.tm_mday -= days as i32;
-        // Noon avoids clock changes around midnight. Ask libc to resolve DST for
-        // the target date instead of retaining the offset of the current day.
-        parts.tm_hour = 12;
-        parts.tm_min = 0;
-        parts.tm_sec = 0;
-        parts.tm_isdst = -1;
-        // SAFETY: mktime normalizes the valid, initialized local calendar fields.
-        unsafe { libc::mktime(&mut parts) };
-    }
-    format!(
-        "{:04}-{:02}-{:02}",
-        parts.tm_year + 1900,
-        parts.tm_mon + 1,
-        parts.tm_mday
-    )
 }
 
 /// Words in a transcript, as a person would count them.

@@ -2,7 +2,7 @@
 // concurrency scenario a fresh process-global keyboard-layout cache.
 #[cfg(target_os = "macos")]
 #[allow(dead_code, unused_imports)]
-#[path = "../src/keyboard.rs"]
+#[path = "../src/platform/macos/keyboard.rs"]
 mod keyboard;
 
 #[cfg(not(target_os = "macos"))]

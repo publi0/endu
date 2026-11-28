@@ -1502,23 +1502,14 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn private_directory(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    crate::platform::fs::create_private_dir(path)
 }
 
 fn private_file(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let file =
+        crate::platform::fs::owner_only(OpenOptions::new().create(true).truncate(true).write(true))
+            .open(path)?;
+    crate::platform::fs::restrict_to_owner(path)?;
     Ok(file)
 }
 
@@ -1649,6 +1640,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn failed_audio_survives_restart_with_exact_samples_and_private_permissions() {
         use std::os::unix::fs::PermissionsExt;

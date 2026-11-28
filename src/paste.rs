@@ -19,7 +19,7 @@ use objc2_app_kit::{NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::NSArray;
 use objc2_foundation::NSString;
 
-use crate::keyboard;
+use crate::platform::keyboard;
 use crate::post_processing::Preferences as PostProcessing;
 use crate::suppression::InputActivity;
 

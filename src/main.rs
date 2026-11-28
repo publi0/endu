@@ -1,13 +1,10 @@
-#[cfg(target_os = "macos")]
 #[macro_use]
 mod i18n;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_paths;
-#[cfg(target_os = "macos")]
 mod app_settings;
 #[cfg(target_os = "macos")]
 mod app_window;
-#[cfg(target_os = "macos")]
 mod appearance;
 #[cfg(target_os = "macos")]
 mod audio;
@@ -19,37 +16,26 @@ mod context;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod desktop_ui;
-#[cfg(target_os = "macos")]
 mod dictation;
-#[cfg(target_os = "macos")]
 mod dictation_audio;
 #[cfg(target_os = "macos")]
 mod dictation_indicator;
-#[cfg(target_os = "macos")]
 mod doorbell;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod events;
-#[cfg(target_os = "macos")]
 mod feedback;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod history;
 #[cfg(target_os = "macos")]
 mod hud_screen;
-#[cfg(target_os = "macos")]
 mod hud_settings;
 #[cfg(target_os = "macos")]
 mod hud_settings_view;
-#[cfg(target_os = "macos")]
 mod instance;
-#[cfg(target_os = "macos")]
 mod interaction_settings;
-#[cfg(target_os = "macos")]
-mod keyboard;
-#[cfg(target_os = "macos")]
 mod listener;
 #[cfg(target_os = "macos")]
 mod login_item;
-#[cfg(target_os = "macos")]
 mod microphone;
 #[cfg(target_os = "macos")]
 mod microphone_priority_view;
@@ -57,7 +43,6 @@ mod microphone_priority_view;
 mod model_options_view;
 #[cfg(target_os = "macos")]
 mod nav_icons;
-#[cfg(target_os = "macos")]
 mod onboarding;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod openrouter;
@@ -69,24 +54,20 @@ mod paste;
 mod paste_notice;
 #[cfg(target_os = "macos")]
 mod permission_guide;
-#[cfg(target_os = "macos")]
 mod pipeline;
-#[cfg(target_os = "macos")]
+mod platform;
 mod post_processing;
 #[cfg(target_os = "macos")]
 mod post_processing_view;
-#[cfg(target_os = "macos")]
 mod preferences_transfer;
 mod providers;
 #[cfg(target_os = "macos")]
 mod providers_view;
 #[cfg(target_os = "macos")]
 mod recording_environment;
-#[cfg(target_os = "macos")]
 mod recording_recovery;
 #[cfg(target_os = "macos")]
 mod sound_settings_view;
-#[cfg(target_os = "macos")]
 mod start_cue;
 #[cfg(target_os = "macos")]
 mod status_item;

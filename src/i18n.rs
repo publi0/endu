@@ -75,8 +75,7 @@ impl Language {
 }
 
 fn system_language() -> Language {
-    let preferred = objc2_foundation::NSLocale::preferredLanguages();
-    Language::from_preferred(preferred.iter().map(|language| language.to_string()))
+    Language::from_preferred(crate::platform::locale::preferred_languages())
 }
 
 static CURRENT: AtomicU8 = AtomicU8::new(Language::English as u8);

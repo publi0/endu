@@ -355,7 +355,7 @@ impl InputMonitor {
         let tap_suspended = suspended.clone();
         let submit_guard_state = Arc::new(AtomicU64::new(0));
         let tap_submit_guard_state = submit_guard_state.clone();
-        let paste_key_code = crate::keyboard::key_code_for('v').unwrap_or(9);
+        let paste_key_code = crate::platform::keyboard::key_code_for('v').unwrap_or(9);
         let pending = PendingInputEvents::default();
         let tap_pending = pending.clone();
         tracing::info!(
@@ -1073,7 +1073,7 @@ unsafe extern "C" fn event_callback(
     }
     // SAFETY: CoreGraphics supplied a valid event to this callback.
     if unsafe { CGEventGetIntegerValueField(event, EVENT_SOURCE_USER_DATA) }
-        == crate::keyboard::SYNTHETIC_EVENT_MARKER
+        == crate::platform::keyboard::SYNTHETIC_EVENT_MARKER
     {
         return event;
     }
