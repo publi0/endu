@@ -194,3 +194,66 @@ pub mod paste {
         }
     }
 }
+
+pub mod input_state {
+    pub fn hid_flags() -> u64 {
+        0
+    }
+
+    pub fn session_flags() -> u64 {
+        0
+    }
+
+    pub fn key_down(_hid: bool, _code: u16) -> bool {
+        false
+    }
+}
+
+pub mod event_tap {
+    use std::sync::Arc;
+    use std::sync::mpsc::Receiver;
+
+    use color_eyre::eyre::{Result, bail};
+
+    use crate::doorbell::Doorbell;
+    use crate::suppression::{
+        InputActivity, ObservedInputEvent, PendingInputAcknowledgement, PendingInputEvents,
+    };
+
+    /// The global input source that feeds the shortcut machine.
+    pub struct InputMonitor {
+        pub events: Receiver<ObservedInputEvent>,
+        pub activity: InputActivity,
+        pending: PendingInputEvents,
+    }
+
+    impl InputMonitor {
+        pub fn start(_wake: Arc<Doorbell>) -> Result<Self> {
+            bail!("global shortcuts are not available on this platform yet")
+        }
+
+        pub fn set_escape_cancels(&self, _enabled: bool) {}
+
+        pub fn set_suspended(&self, _suspended: bool) {}
+
+        pub fn reset_submit_guard(&self, _locked: bool) {}
+
+        pub fn submit_epoch(&self) -> u64 {
+            0
+        }
+
+        pub fn pending_events(&self) -> PendingInputEvents {
+            self.pending.clone()
+        }
+
+        pub fn acknowledge_after(
+            &self,
+            event: ObservedInputEvent,
+        ) -> PendingInputAcknowledgement<'_> {
+            PendingInputAcknowledgement {
+                pending: &self.pending,
+                sequence: event.sequence,
+            }
+        }
+    }
+}

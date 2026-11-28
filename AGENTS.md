@@ -19,7 +19,11 @@ dictating. HUD holds indicator position and palettes.
 
 Deleted on purpose; do not reintroduce them or seams for them: local models,
 voice commands, Voice Action, Modes and OpenCode, meetings, the local API and
-SDK, Linux, and the native Microsoft provider.
+SDK, and the native Microsoft provider.
+
+Windows and then Linux are being added on the same Rust core and GPUI
+interface. Until each port ships, macOS is the only supported platform and
+its behaviour is the reference.
 
 ## Architecture
 
@@ -27,7 +31,13 @@ Only modules whose name does not say enough:
 
 - `listener`: the hotkey control loop; owns the shortcut machine, the
   microphone timeline and the pipeline.
-- `suppression`: the macOS event tap and the dictation-hotkey state machine.
+- `platform`: every operating-system service the portable modules use, behind
+  one API. `platform/macos` is the shipped implementation; `fallback` keeps
+  other targets compiling with conservative behaviour until a `windows` or
+  `linux` module replaces it. Portable modules never call OS APIs directly;
+  a new native need gets a `platform` item on every target.
+- `suppression`: input events and the dictation-hotkey state machine; the
+  macOS event tap behind `InputMonitor` is `platform::event_tap`.
 - `dictation_audio`: the authoritative microphone timeline, stream lifecycle
   and exact shortcut boundaries. Its HUD meter projection is disposable.
 - `providers`: identities, per-model capabilities, Keychain credentials
@@ -43,8 +53,9 @@ Only modules whose name does not say enough:
 - `context`: the foreground application captured at recording start.
 - `recording_recovery`: private clip persistence and the isolated Retry worker.
 - `desktop`: the GPUI app, menus, menu bar item, HUD and listener lifetime.
-- `dictation_indicator`, `overlay_visibility`: the click-through Metal HUD and
-  keeping overlays on the active Space.
+- `dictation_indicator`, `overlay_visibility`: HUD events and keeping
+  overlays on the active Space; the click-through Metal HUD is
+  `platform::dictation_hud`.
 
 ## Invariants
 
@@ -249,7 +260,9 @@ scripts/check-local.sh
 
 It must pass. It runs `cargo fmt --check`, `cargo clippy --all-targets -D
 warnings`, the full `cargo test` suite, shell syntax checks, the Python
-script tests and `git diff --check`. Use `--release` only when changing
+script tests and `git diff --check`, and cross-compiles the binary for
+`x86_64-pc-windows-gnu` when `cargo-zigbuild`, `mingw-w64` and that target
+are installed (it says when it skips). Use `--release` only when changing
 release optimization or mode-dependent behaviour, or chasing a release-only
 regression.
 

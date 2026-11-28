@@ -38,6 +38,7 @@ impl Appearance {
     /// appearance makes AppKit call back into GPUI synchronously, and GPUI
     /// drops that update while the window is still handling the event, so
     /// apply it once the event finishes and repaint from the known result.
+    #[cfg(target_os = "macos")]
     pub fn apply(self, cx: &mut gpui::App) {
         cx.defer(move |cx| {
             self.apply_to_application();

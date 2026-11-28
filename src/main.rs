@@ -65,7 +65,6 @@ mod sound_settings_view;
 mod start_cue;
 #[cfg(target_os = "macos")]
 mod status_item;
-#[cfg(target_os = "macos")]
 mod suppression;
 #[cfg(target_os = "macos")]
 mod text_input;
