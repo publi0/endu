@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpui::{
-    AnimationExt, AnyElement, App, BoxShadow, Corner, Div, ElementId, FocusHandle, FontWeight,
+    Anchor, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FocusHandle, FontWeight,
     IntoElement, KeyDownEvent, PathBuilder, Rgba, ScrollHandle, SharedString, Stateful, Window,
     WindowAppearance, anchored, canvas, deferred, div, hsla, point, prelude::*, px, rgba,
 };
@@ -109,10 +109,10 @@ impl PickerState {
         }
     }
 
-    pub fn open(&mut self, selected: usize, count: usize, window: &mut Window) {
+    pub fn open(&mut self, selected: usize, count: usize, window: &mut Window, cx: &mut App) {
         self.highlight = selected.min(count.saturating_sub(1));
         self.scroll.scroll_to_item(self.highlight);
-        self.menu.focus(window);
+        self.menu.focus(window, cx);
     }
 
     pub fn navigate(&mut self, key: &str, count: usize) -> bool {
@@ -128,13 +128,13 @@ impl PickerState {
         true
     }
 
-    pub fn close(&self, event: &KeyDownEvent, window: &mut Window) {
-        self.trigger.focus(window);
+    pub fn close(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+        self.trigger.focus(window, cx);
         if event.keystroke.key == "tab" {
             if event.keystroke.modifiers.shift {
-                window.focus_prev();
+                window.focus_prev(cx);
             } else {
-                window.focus_next();
+                window.focus_next(cx);
             }
         }
     }
@@ -167,7 +167,7 @@ pub(crate) fn picker_popup(menu: impl IntoElement) -> AnyElement {
             .h(px(0.0))
             .child(
                 anchored()
-                    .anchor(Corner::TopRight)
+                    .anchor(Anchor::TopRight)
                     .offset(point(px(0.0), px(CONTROL_HEIGHT + 4.0)))
                     .child(menu),
             ),
@@ -495,8 +495,8 @@ pub(crate) fn sidebar_brand() -> AnyElement {
             if let Some(wait) = request_wordmark_wave() {
                 // Redraw when the current wave ends, so the queued one starts.
                 cx.spawn(async move |cx| {
-                    gpui::Timer::after(wait).await;
-                    let _ = cx.update(|cx| cx.refresh_windows());
+                    cx.background_executor().timer(wait).await;
+                    cx.update(|cx| cx.refresh_windows());
                 })
                 .detach();
             }
@@ -1241,7 +1241,10 @@ pub(crate) fn compact_button(label: impl IntoElement) -> Div {
 pub(crate) fn control_label(label: impl Into<SharedString>) -> Div {
     let label = label.into();
     let (slot, text) = label_probes(&label);
-    slot.flex_shrink().min_w_0().flex().child(text.child(label))
+    slot.flex_shrink(1.)
+        .min_w_0()
+        .flex()
+        .child(text.child(label))
 }
 
 #[cfg(test)]
@@ -1302,6 +1305,7 @@ pub(crate) fn compact_panel() -> Div {
                 offset: point(px(0.0), px(1.0)),
                 blur_radius: px(3.0),
                 spread_radius: px(0.0),
+                inset: false,
             }])
         })
         .overflow_hidden()
@@ -1853,4 +1857,17 @@ mod layout_tests {
             "narrow copy must wrap: {heights:?}"
         );
     }
+}
+
+/// Presses and releases `key` the way a keyboard does. GPUI only turns a
+/// key-up into a click when the same focused element also saw the key-down.
+#[cfg(test)]
+pub(crate) fn test_press_key(cx: &mut gpui::VisualTestContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
 }

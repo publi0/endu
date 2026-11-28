@@ -86,7 +86,7 @@ impl AppWindow {
                                 .child(t("Open Providers"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.select_pane(Pane::Providers, cx);
-                                    this.focus_pane(window);
+                                    this.focus_pane(window, cx);
                                 })),
                         ),
                 )
@@ -297,7 +297,7 @@ impl AppWindow {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.setup_visible = false;
                                                 this.select_pane(Pane::Providers, cx);
-                                                this.focus_pane(window);
+                                                this.focus_pane(window, cx);
                                             })),
                                     )).into_any_element()
                             }),

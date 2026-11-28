@@ -47,7 +47,7 @@ impl AppWindow {
             (
                 cx.listener(|this, device: &Option<String>, window, cx| {
                     if this.choose_microphone(device.clone(), cx) {
-                        this.microphone_picker_state.trigger.focus(window);
+                        this.microphone_picker_state.trigger.focus(window, cx);
                     }
                 }),
                 cx.listener(|this, _, _, cx| {
@@ -74,11 +74,11 @@ impl AppWindow {
             if let Some(device) = choices.get(self.microphone_picker_state.highlight)
                 && self.choose_microphone(device.clone(), cx)
             {
-                self.microphone_picker_state.trigger.focus(window);
+                self.microphone_picker_state.trigger.focus(window, cx);
             }
         } else if matches!(key, "escape" | "tab") {
             self.microphone_picker_open = false;
-            self.microphone_picker_state.close(event, window);
+            self.microphone_picker_state.close(event, window, cx);
         } else {
             return;
         }
@@ -105,9 +105,9 @@ impl AppWindow {
                 .position(|device| *device == self.settings.microphone)
                 .unwrap_or(0);
             self.microphone_picker_state
-                .open(index, choices.len(), window);
+                .open(index, choices.len(), window, cx);
         } else {
-            self.microphone_picker_state.trigger.focus(window);
+            self.microphone_picker_state.trigger.focus(window, cx);
         }
         cx.notify();
     }
@@ -273,10 +273,13 @@ impl AppWindow {
                     usize::from(source.channel.unwrap_or(0)),
                     usize::from(source.channels) + 1,
                     window,
+                    cx,
                 );
             }
         } else {
-            self.microphone_channel_picker_state.trigger.focus(window);
+            self.microphone_channel_picker_state
+                .trigger
+                .focus(window, cx);
         }
         cx.notify();
     }
@@ -301,11 +304,14 @@ impl AppWindow {
             if self.select_microphone_channel(&source, selected, cx)
                 || !self.microphone_channel_picker_open
             {
-                self.microphone_channel_picker_state.trigger.focus(window);
+                self.microphone_channel_picker_state
+                    .trigger
+                    .focus(window, cx);
             }
         } else if matches!(key, "escape" | "tab") {
             self.microphone_channel_picker_open = false;
-            self.microphone_channel_picker_state.close(event, window);
+            self.microphone_channel_picker_state
+                .close(event, window, cx);
         } else {
             return;
         }
@@ -386,7 +392,9 @@ impl AppWindow {
                         if this.select_microphone_channel(&source, *channel, cx)
                             || !this.microphone_channel_picker_open
                         {
-                            this.microphone_channel_picker_state.trigger.focus(window);
+                            this.microphone_channel_picker_state
+                                .trigger
+                                .focus(window, cx);
                         }
                     }),
                     cx.listener(|this, _, _, cx| {

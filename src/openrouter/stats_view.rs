@@ -342,7 +342,7 @@ impl StatisticsView {
                     )
                     .on_click(cx.listener(move |this, event, window, cx| {
                         if matches!(event, gpui::ClickEvent::Mouse(_)) {
-                            focus.focus(window);
+                            focus.focus(window, cx);
                             this.choose_segment(segment, index, cx);
                         }
                     }))
@@ -355,9 +355,9 @@ impl StatisticsView {
                         }
                         if event.keystroke.key == "tab" {
                             if event.keystroke.modifiers.shift {
-                                window.focus_prev();
+                                window.focus_prev(cx);
                             } else {
-                                window.focus_next();
+                                window.focus_next(cx);
                             }
                             cx.stop_propagation();
                             return;
@@ -367,7 +367,7 @@ impl StatisticsView {
                         {
                             this.choose_segment(segment, next, cx);
                             this.controls.as_ref().unwrap().segments[segment.index()][next]
-                                .focus(window);
+                                .focus(window, cx);
                             cx.stop_propagation();
                         }
                     }))
@@ -411,7 +411,7 @@ impl StatisticsView {
                 .unwrap()
                 .picker(menu)
                 .trigger
-                .focus(window);
+                .focus(window, cx);
         } else {
             let count = self.menu_choices(menu).len();
             let selected = match menu {
@@ -431,7 +431,7 @@ impl StatisticsView {
                 .as_mut()
                 .unwrap()
                 .picker_mut(menu)
-                .open(selected, count, window);
+                .open(selected, count, window, cx);
         }
         cx.notify();
     }
@@ -452,7 +452,7 @@ impl StatisticsView {
             .unwrap()
             .picker(menu)
             .trigger
-            .focus(window);
+            .focus(window, cx);
         cx.notify();
     }
     fn menu_keys(
@@ -490,7 +490,7 @@ impl StatisticsView {
                 .as_ref()
                 .unwrap()
                 .picker(menu)
-                .close(event, window);
+                .close(event, window, cx);
             cx.stop_propagation();
             cx.notify();
         }
@@ -1099,9 +1099,9 @@ impl Render for StatisticsView {
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "tab" {
                     if event.keystroke.modifiers.shift {
-                        window.focus_prev();
+                        window.focus_prev(cx);
                     } else {
-                        window.focus_next();
+                        window.focus_next(cx);
                     }
                     cx.stop_propagation();
                 }
@@ -2085,9 +2085,15 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| StatisticsView::new(true));
         cx.run_until_parked();
         let original = cx.update(|window, cx| {
-            let view = view.read(cx);
-            view.controls.as_ref().unwrap().segments[0][1].focus(window);
-            view.data.totals.clone()
+            let (focus, totals) = {
+                let view = view.read(cx);
+                (
+                    view.controls.as_ref().unwrap().segments[0][1].clone(),
+                    view.data.totals.clone(),
+                )
+            };
+            focus.focus(window, cx);
+            totals
         });
         cx.simulate_keystrokes("right");
         cx.update(|_, cx| {
@@ -2101,7 +2107,8 @@ mod tests {
                 .unwrap()
                 .provider
                 .trigger
-                .focus(window);
+                .clone()
+                .focus(window, cx);
             view.read(cx).data.totals.clone()
         });
         cx.simulate_keystrokes("enter end enter");
@@ -2121,12 +2128,15 @@ mod tests {
                     .is_focused(window)
             );
             assert_eq!(view.data.totals, period_totals);
-            view.controls.as_ref().unwrap().sort.trigger.focus(window);
+            let sort = view.controls.as_ref().unwrap().sort.trigger.clone();
+            sort.focus(window, cx);
         });
         cx.simulate_keystrokes("enter down escape");
         cx.update(|_, cx| assert_eq!(view.read(cx).sort, Sort::Requests));
         cx.update(|window, cx| {
-            view.read(cx).controls.as_ref().unwrap().segments[3][0].focus(window)
+            view.read(cx).controls.as_ref().unwrap().segments[3][0]
+                .clone()
+                .focus(window, cx)
         });
         cx.simulate_keystrokes("right");
         cx.update(|_, cx| {

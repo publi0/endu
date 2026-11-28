@@ -407,11 +407,11 @@ impl InputMonitor {
     }
 
     pub fn reset_submit_guard(&self, locked: bool) {
-        let _ =
-            self.submit_guard_state
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                    Some((state & !1).wrapping_add(2) | u64::from(locked))
-                });
+        let _ = self
+            .submit_guard_state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                Some((state & !1).wrapping_add(2) | u64::from(locked))
+            });
     }
 
     pub fn submit_epoch(&self) -> u64 {

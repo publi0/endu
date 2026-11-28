@@ -417,7 +417,7 @@ impl AppWindow {
             started_at: Instant::now(),
         };
         self.hotkey_capture_animation.set_enabled(true);
-        self.hotkey_focus[hotkey_kind_index(kind)].focus(window);
+        self.hotkey_focus[hotkey_kind_index(kind)].focus(window, cx);
         cx.notify();
     }
 
@@ -565,7 +565,9 @@ impl AppWindow {
         // Clear the brief saved confirmation with a single timer instead of
         // requesting 60-120 Hz animation frames for 700 ms.
         cx.spawn(async move |window, cx| {
-            gpui::Timer::after(Duration::from_millis(700)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(700))
+                .await;
             let _ = window.update(cx, |this, cx| {
                 if matches!(
                     this.hotkey_capture,

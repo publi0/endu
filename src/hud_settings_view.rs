@@ -215,8 +215,8 @@ impl HudSettingsView {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if matches!(event, ClickEvent::Mouse(_)) {
                     match section {
-                        Section::AudioNotices => this.audio_notices_focus.focus(window),
-                        _ => this.voice_reaction_focus.focus(window),
+                        Section::AudioNotices => this.audio_notices_focus.focus(window, cx),
+                        _ => this.voice_reaction_focus.focus(window, cx),
                     }
                     this.toggle_preference(section, cx);
                 }
@@ -235,9 +235,9 @@ impl HudSettingsView {
                     }
                     "tab" => {
                         if modifiers.shift {
-                            window.focus_prev();
+                            window.focus_prev(cx);
                         } else {
-                            window.focus_next();
+                            window.focus_next(cx);
                         }
                         cx.stop_propagation();
                     }
@@ -265,7 +265,7 @@ impl HudSettingsView {
     fn toggle_monitors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.monitor_open {
             self.monitor_open = false;
-            self.monitor_picker.trigger.focus(window);
+            self.monitor_picker.trigger.focus(window, cx);
         } else {
             self.refresh_monitors();
             let selected = match self.preferences.screen {
@@ -279,7 +279,7 @@ impl HudSettingsView {
             };
             self.monitor_open = true;
             self.monitor_picker
-                .open(selected, self.monitors.len() + 2, window);
+                .open(selected, self.monitors.len() + 2, window, cx);
         }
         cx.notify();
     }
@@ -292,12 +292,12 @@ impl HudSettingsView {
                 t("That monitor disconnected. Choose another monitor.").into(),
             ));
             self.monitor_open = false;
-            self.monitor_picker.trigger.focus(window);
+            self.monitor_picker.trigger.focus(window, cx);
             cx.notify();
             return;
         }
         self.monitor_open = false;
-        self.monitor_picker.trigger.focus(window);
+        self.monitor_picker.trigger.focus(window, cx);
         self.change(
             Section::Screen,
             HudPreferences {
@@ -312,7 +312,7 @@ impl HudSettingsView {
     fn choose_display(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(&screen) = HudScreen::ALL[..2].get(index) {
             self.monitor_open = false;
-            self.monitor_picker.trigger.focus(window);
+            self.monitor_picker.trigger.focus(window, cx);
             self.change(
                 Section::Screen,
                 HudPreferences {
@@ -333,7 +333,7 @@ impl HudSettingsView {
             cx.notify();
         } else if matches!(key, "escape" | "tab") {
             self.monitor_open = false;
-            self.monitor_picker.close(event, window);
+            self.monitor_picker.close(event, window, cx);
             cx.stop_propagation();
             cx.notify();
         } else if matches!(key, "enter" | "space") {
@@ -590,7 +590,7 @@ impl Render for HudSettingsView {
                         .as_ref()
                         .is_some_and(|(section, _)| *section == Section::Distance)
                     {
-                        this.distance.focus_handle(cx).focus(window);
+                        this.distance.focus_handle(cx).focus(window, cx);
                     }
                 },
             ));
@@ -861,6 +861,7 @@ mod tests {
         cx.simulate_event(gpui::KeyDownEvent {
             keystroke: gpui::Keystroke::parse("space").unwrap(),
             is_held: true,
+            prefer_character_input: false,
         });
         assert_eq!(changes.borrow().len(), 2);
         cx.simulate_keystrokes("space");
@@ -882,7 +883,7 @@ mod tests {
                 });
             })
         });
-        cx.update(|window, cx| view.read(cx).voice_reaction_focus.focus(window));
+        cx.update(|window, cx| view.read(cx).voice_reaction_focus.clone().focus(window, cx));
         cx.simulate_keystrokes("enter");
         cx.update(|_, cx| {
             assert!(view.read(cx).preferences.voice_reactive);
@@ -935,7 +936,13 @@ mod tests {
                 });
             })
         });
-        cx.update(|window, cx| view.read(cx).monitor_picker.trigger.focus(window));
+        cx.update(|window, cx| {
+            view.read(cx)
+                .monitor_picker
+                .trigger
+                .clone()
+                .focus(window, cx)
+        });
         cx.simulate_keystrokes("enter end enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -977,16 +984,16 @@ mod tests {
         });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("24");
-        cx.update(|window, cx| view.read(cx).size_focus[0].focus(window));
+        cx.update(|window, cx| view.read(cx).size_focus[0].clone().focus(window, cx));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).preferences.edge_distance, 24));
-        cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("161");
-        cx.update(|window, cx| view.read(cx).size_focus[0].focus(window));
+        cx.update(|window, cx| view.read(cx).size_focus[0].clone().focus(window, cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
             let view = view.read(cx);
@@ -994,7 +1001,7 @@ mod tests {
             assert!(view.error.is_some());
             assert!(view.size_focus[0].is_focused(window));
         });
-        cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("escape");
         cx.update(|_, cx| assert_eq!(view.read(cx).distance.read(cx).text(), "24"));
         drop(subscription);
@@ -1014,7 +1021,7 @@ mod tests {
                 changes.borrow_mut().push(event.preferences)
             })
         });
-        cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("161");
         cx.simulate_keystrokes("enter");

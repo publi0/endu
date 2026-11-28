@@ -196,7 +196,7 @@ impl PostProcessingView {
                 .on_click(cx.listener(move |this, event, window, cx| {
                     if matches!(event, gpui::ClickEvent::Mouse(_)) && rule.enabled(this.preferences)
                     {
-                        this.focus[rule.index()].focus(window);
+                        this.focus[rule.index()].focus(window, cx);
                         this.choose(rule, cx);
                     }
                 }))
@@ -215,9 +215,9 @@ impl PostProcessingView {
                             }
                             "tab" => {
                                 if modifiers.shift {
-                                    window.focus_prev();
+                                    window.focus_prev(cx);
                                 } else {
-                                    window.focus_next();
+                                    window.focus_next(cx);
                                 }
                                 cx.stop_propagation();
                             }
@@ -354,7 +354,7 @@ mod tests {
             assert!(view.read(cx).error.is_some());
         });
         accepted.set(true);
-        cx.update(|window, cx| view.read(cx).focus[0].focus(window));
+        cx.update(|window, cx| view.read(cx).focus[0].clone().focus(window, cx));
         cx.simulate_keystrokes("enter");
         cx.update(|_, cx| {
             let view = view.read(cx);

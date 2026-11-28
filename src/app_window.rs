@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
     KeyDownEvent, Modifiers as GpuiModifiers, ModifiersChangedEvent, MouseDownEvent,
-    PathPromptOptions, Render, SharedString, Subscription, Timer, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*, px, rgba, size,
+    PathPromptOptions, Render, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, actions, div, prelude::*, px, rgba, size,
 };
 
 use crate::app_settings::{
@@ -674,7 +674,9 @@ impl AppWindow {
     ) -> Self {
         cx.spawn(async move |window, cx| {
             loop {
-                Timer::after(Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
                 let updated = window.update(cx, |window, cx| {
                     let changed = window.poll_setup(false)
                         | window.poll_login_item()
@@ -712,7 +714,7 @@ impl AppWindow {
         );
         crate::desktop_ui::sync_appearance(native_window.appearance());
         let window_focus = cx.focus_handle();
-        window_focus.focus(native_window);
+        window_focus.focus(native_window, cx);
         let hotkey_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         let closing = cx.weak_entity();
         native_window.on_window_should_close(cx, move |_, cx| {
@@ -1305,8 +1307,8 @@ impl AppWindow {
         cx.notify();
     }
 
-    pub(crate) fn focus_pane(&self, window: &mut Window) {
-        self.window_focus.focus(window);
+    pub(crate) fn focus_pane(&self, window: &mut Window, cx: &mut App) {
+        self.window_focus.focus(window, cx);
     }
 
     pub(crate) fn show_settings(&mut self, cx: &mut Context<Self>) {
@@ -1767,7 +1769,7 @@ impl AppWindow {
                 .child(pane.label())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_pane(pane, cx);
-                    this.focus_pane(window);
+                    this.focus_pane(window, cx);
                 }))
         });
         sidebar_frame()
@@ -2344,7 +2346,7 @@ impl Render for AppWindow {
                 Pane::PostProcessing => self.post_processing_view.clone().into_any_element(),
                 Pane::Hud => self.hud_settings.clone().into_any_element(),
                 Pane::History => {
-                    self.reconcile_recovery_focus(window);
+                    self.reconcile_recovery_focus(window, cx);
                     self.render_history(cx)
                 }
                 Pane::Statistics => self.statistics.clone().into_any_element(),
@@ -2358,9 +2360,9 @@ impl Render for AppWindow {
                     && matches!(this.hotkey_capture, HotkeyCaptureState::Idle)
                 {
                     if event.keystroke.modifiers.shift {
-                        window.focus_prev();
+                        window.focus_prev(cx);
                     } else {
-                        window.focus_next();
+                        window.focus_next(cx);
                     }
                     cx.stop_propagation();
                     return;
@@ -2394,42 +2396,42 @@ impl Render for AppWindow {
             .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
                 this.select_pane(Pane::Settings, cx);
-                this.focus_pane(window);
+                this.focus_pane(window, cx);
                 window.activate_window();
             }))
             .on_action(cx.listener(|this, _: &ShowMicrophone, window, cx| {
                 this.select_pane(Pane::Microphone, cx);
-                this.focus_pane(window);
+                this.focus_pane(window, cx);
                 window.activate_window();
             }))
             .on_action(cx.listener(|this, _: &ShowProviders, window, cx| {
                 this.select_pane(Pane::Providers, cx);
-                this.focus_pane(window);
+                this.focus_pane(window, cx);
                 window.activate_window();
             }))
             .on_action(cx.listener(|this, _: &ShowModels, window, cx| {
                 this.select_pane(Pane::Models, cx);
-                this.focus_pane(window);
+                this.focus_pane(window, cx);
                 window.activate_window();
             }))
             .on_action(cx.listener(|this, _: &ShowPostProcessing, window, cx| {
                 this.show_post_processing(cx);
-                this.focus_pane(window);
+                this.focus_pane(window, cx);
                 window.activate_window();
             }))
             .on_action(cx.listener(|this, _: &ShowHud, window, cx| {
                 this.select_pane(Pane::Hud, cx);
-                this.focus_pane(window);
+                this.focus_pane(window, cx);
                 window.activate_window();
             }))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| {
                 this.select_pane(Pane::History, cx);
-                this.focus_pane(window);
+                this.focus_pane(window, cx);
                 window.activate_window();
             }))
             .on_action(cx.listener(|this, _: &ShowStatistics, window, cx| {
                 this.select_pane(Pane::Statistics, cx);
-                this.focus_pane(window);
+                this.focus_pane(window, cx);
                 window.activate_window();
             }))
             .child(self.render_navigation(cx))
@@ -2611,7 +2613,10 @@ mod tests {
         // Reconfirming the child's selected Start level must emit the imported
         // value, and editing Stop must preserve the other imported levels.
         cx.update(|window, cx| {
-            view.read(cx).sound_settings.focus_handle(cx).focus(window);
+            view.read(cx)
+                .sound_settings
+                .focus_handle(cx)
+                .focus(window, cx);
         });
         cx.simulate_keystrokes("enter tab home enter");
         cx.simulate_event(gpui::KeyUpEvent {
@@ -2650,13 +2655,11 @@ mod tests {
                 assert!(!view.settings.double_tap_only);
                 assert!(matches!(view.hotkey_capture, HotkeyCaptureState::Idle));
                 assert!(view.settings.paste_last_hotkey.is_none());
-                view.hotkey_reset_focus[1].focus(window);
+                view.hotkey_reset_focus[1].focus(window, cx);
             })
         });
         cx.run_until_parked();
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
+        crate::desktop_ui::test_press_key(cx, "enter");
         cx.update(|_, cx| {
             let view = view.read(cx);
             assert_eq!(
@@ -2758,18 +2761,16 @@ mod tests {
                 DictationMode::TapOrHold
             );
             assert!(!view.read(cx).settings.enter_to_submit);
-            view.read(cx).dictation_mode_focus[1].focus(window);
+            view.read(cx).dictation_mode_focus[1]
+                .clone()
+                .focus(window, cx);
         });
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
+        crate::desktop_ui::test_press_key(cx, "enter");
         cx.update(|window, cx| {
             assert_eq!(view.read(cx).settings.dictation_mode, DictationMode::Hold);
-            view.read(cx).enter_submit_focus.focus(window);
+            view.read(cx).enter_submit_focus.clone().focus(window, cx);
         });
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("space").unwrap(),
-        });
+        crate::desktop_ui::test_press_key(cx, "space");
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 assert!(view.settings.enter_to_submit);
@@ -2788,14 +2789,15 @@ mod tests {
     fn clipboard_fallback_is_opt_in_and_keyboard_accessible(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(preview_fixture);
         cx.update(|_, cx| assert!(!view.read(cx).settings.copy_on_paste_failure));
-        cx.update(|window, cx| view.read(cx).clipboard_fallback_focus.focus(window));
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        cx.update(|window, cx| {
+            view.read(cx)
+                .clipboard_fallback_focus
+                .clone()
+                .focus(window, cx)
         });
+        crate::desktop_ui::test_press_key(cx, "enter");
         cx.update(|_, cx| assert!(view.read(cx).settings.copy_on_paste_failure));
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("space").unwrap(),
-        });
+        crate::desktop_ui::test_press_key(cx, "space");
         cx.update(|_, cx| assert!(!view.read(cx).settings.copy_on_paste_failure));
     }
 
@@ -2833,7 +2835,13 @@ mod tests {
         let (view, cx) = cx.add_window_view(preview_fixture);
         cx.update(|_, cx| view.update(cx, |view, cx| view.show_microphone(cx)));
         cx.run_until_parked();
-        cx.update(|window, cx| view.read(cx).microphone_picker_state.trigger.focus(window));
+        cx.update(|window, cx| {
+            view.read(cx)
+                .microphone_picker_state
+                .trigger
+                .clone()
+                .focus(window, cx)
+        });
         cx.simulate_keystrokes("enter down enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -2894,18 +2902,18 @@ mod tests {
             view.read(cx)
                 .lower_volume_input
                 .focus_handle(cx)
-                .focus(window)
+                .focus(window, cx)
         });
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("35");
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).settings.lower_volume_percent, 35));
         cx.update(|window, cx| {
             view.read(cx)
                 .lower_volume_input
                 .focus_handle(cx)
-                .focus(window)
+                .focus(window, cx)
         });
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("65");
@@ -2947,7 +2955,9 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.select_pane(Pane::History, cx);
-                view.history_retention_picker_state.trigger.focus(window);
+                view.history_retention_picker_state
+                    .trigger
+                    .focus(window, cx);
             })
         });
         cx.simulate_keystrokes("enter home enter");
@@ -3167,7 +3177,7 @@ mod tests {
                     view.history_error.is_none(),
                     "a Retry error must stay beside the recovery actions"
                 );
-                view.recovery_action_focus[1].focus(window);
+                view.recovery_action_focus[1].focus(window, cx);
                 assert!(view.recovery_action_focus[1].is_focused(window));
                 view.retry_recovery(&id, cx);
                 assert!(view.recovery_error.is_none());
@@ -3461,7 +3471,7 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.history = history_pane::preview_history_in(folder.clone());
                 view.select_pane(Pane::History, cx);
-                view.window_focus.focus(window);
+                view.window_focus.focus(window, cx);
                 view.history_entries.iter().map(|entry| entry.id).collect()
             })
         });
@@ -3491,7 +3501,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.show_history_item(HistoryItem::Dictation(ids[1]), cx);
-                gpui::Focusable::focus_handle(view.history_search.read(cx), cx).focus(window);
+                gpui::Focusable::focus_handle(view.history_search.read(cx), cx).focus(window, cx);
             })
         });
         cx.simulate_keystrokes("escape");
@@ -3801,7 +3811,7 @@ mod tests {
                 assert_eq!(view.model_options.read(cx).config_snapshot(), config);
             })
         });
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         cx.update(|_, cx| {
             let config = view.read(cx).openrouter_settings.read(cx).config_snapshot();

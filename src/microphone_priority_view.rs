@@ -204,9 +204,9 @@ impl MicrophonePriorityView {
         self.picker_open = !self.picker_open;
         if self.picker_open {
             self.refresh_catalog(cx);
-            self.picker.open(0, self.choices().len(), window);
+            self.picker.open(0, self.choices().len(), window, cx);
         } else {
-            self.picker.trigger.focus(window);
+            self.picker.trigger.focus(window, cx);
         }
         cx.notify();
     }
@@ -221,7 +221,7 @@ impl MicrophonePriorityView {
             }
         } else if matches!(key, "escape" | "tab") {
             self.picker_open = false;
-            self.picker.close(event, window);
+            self.picker.close(event, window, cx);
         } else {
             return;
         }
@@ -343,9 +343,9 @@ impl Render for MicrophonePriorityView {
                 FocusTarget::Row(index, action) if index < self.row_focus.len() => {
                     // Keep the move button focused at a boundary. Moving to
                     // Remove here would turn a repeated Enter into deletion.
-                    self.row_focus[index][action].focus(window);
+                    self.row_focus[index][action].focus(window, cx);
                 }
-                _ => self.picker.trigger.focus(window),
+                _ => self.picker.trigger.focus(window, cx),
             }
         }
         let add = div()
@@ -381,9 +381,9 @@ impl Render for MicrophonePriorityView {
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "tab" {
                     if event.keystroke.modifiers.shift {
-                        window.focus_prev();
+                        window.focus_prev(cx);
                     } else {
-                        window.focus_next();
+                        window.focus_next(cx);
                     }
                     cx.stop_propagation();
                 }
@@ -566,7 +566,7 @@ mod tests {
                 });
             })
             .detach();
-            view.read(cx).picker.trigger.focus(window);
+            view.read(cx).picker.trigger.clone().focus(window, cx);
         });
         cx.simulate_keystrokes("enter down enter");
         cx.run_until_parked();
@@ -581,9 +581,7 @@ mod tests {
             assert!(view.picker.trigger.is_focused(window));
         });
         cx.simulate_keystrokes("tab");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("space").unwrap(),
-        });
+        crate::desktop_ui::test_press_key(cx, "space");
         cx.run_until_parked();
         cx.update(|window, cx| {
             let view = view.read(cx);
@@ -607,7 +605,7 @@ mod tests {
                 });
             })
             .detach();
-            view.read(cx).picker.trigger.focus(window);
+            view.read(cx).picker.trigger.clone().focus(window, cx);
         });
         cx.simulate_keystrokes("enter enter");
         cx.run_until_parked();
@@ -646,11 +644,9 @@ mod tests {
                 });
             })
             .detach();
-            view.read(cx).row_focus[1][0].focus(window);
+            view.read(cx).row_focus[1][0].clone().focus(window, cx);
         });
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
+        crate::desktop_ui::test_press_key(cx, "enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
             let view = view.read(cx);
@@ -658,9 +654,7 @@ mod tests {
             assert!(!view.choices().contains(&preview_catalog()[0]));
             assert!(!view.loading);
         });
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
+        crate::desktop_ui::test_press_key(cx, "enter");
         cx.run_until_parked();
         cx.update(|window, cx| {
             let view = view.read(cx);

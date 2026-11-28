@@ -1584,7 +1584,7 @@ mod tests {
         for fail in [false, true] {
             let mut job = completed(0, "");
             if fail && let OutputJob::Completed { result, .. } = &mut job {
-                *result = Box::new(Err("transcription failed".into()));
+                **result = Err("transcription failed".into());
             }
             let state = Mutex::new(WorkerState {
                 shutting_down: true,

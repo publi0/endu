@@ -539,7 +539,7 @@ impl OpenRouterSettings {
         self.clear_message(Scope::Key);
         if let Some(key_input) = &self.key_input {
             key_input.update(cx, |input, cx| input.set_text("", cx));
-            key_input.focus_handle(cx).focus(window);
+            key_input.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
     }
@@ -822,16 +822,16 @@ impl OpenRouterSettings {
                     let slot = picker.slot;
                     let id = choice.id().to_owned();
                     if this.choose_model(slot, Some(id), cx) {
-                        this.model_focus[slot].focus(window);
+                        this.model_focus[slot].focus(window, cx);
                     }
                 }
             }),
             cx.subscribe_in(&search, window, |this, _, _: &Dismissed, window, cx| {
-                this.close_model_picker(window);
+                this.close_model_picker(window, cx);
                 cx.notify();
             }),
         ];
-        search.focus_handle(cx).focus(window);
+        search.focus_handle(cx).focus(window, cx);
         self.picker = Some(ModelPicker {
             slot,
             search,
@@ -843,9 +843,9 @@ impl OpenRouterSettings {
         cx.notify();
     }
 
-    fn close_model_picker(&mut self, window: &mut Window) {
+    fn close_model_picker(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(picker) = self.picker.take() {
-            self.model_focus[picker.slot].focus(window);
+            self.model_focus[picker.slot].focus(window, cx);
         }
     }
 
@@ -864,7 +864,7 @@ impl OpenRouterSettings {
             .as_ref()
             .is_some_and(|picker| picker.slot == slot)
         {
-            self.close_model_picker(window);
+            self.close_model_picker(window, cx);
             cx.notify();
         } else {
             self.open_picker(slot, window, cx);
@@ -1689,7 +1689,7 @@ impl OpenRouterSettings {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     if this.choose_model(slot, Some(id.clone()), cx) {
-                        this.model_focus[slot].focus(window);
+                        this.model_focus[slot].focus(window, cx);
                     }
                 }))
         });
@@ -1854,7 +1854,7 @@ impl OpenRouterSettings {
     fn toggle_advanced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Moving focus commits the old input and leaves a reachable target
         // after collapse; hidden inputs must never retain keyboard focus.
-        self.advanced_focus.focus(window);
+        self.advanced_focus.focus(window, cx);
         self.advanced_open = !self.advanced_open;
         cx.notify();
     }
@@ -1887,9 +1887,9 @@ impl OpenRouterSettings {
                 }
                 "tab" => {
                     if modifiers.shift {
-                        window.focus_prev();
+                        window.focus_prev(cx);
                     } else {
-                        window.focus_next();
+                        window.focus_next(cx);
                     }
                     cx.stop_propagation();
                 }
@@ -2073,9 +2073,9 @@ impl Render for OpenRouterSettings {
         let models = self.render_models_panel(cx);
         div().on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "tab" {
-                if this.picker.is_some() { this.close_model_picker(window); }
-                if event.keystroke.modifiers.shift { window.focus_prev(); }
-                else { window.focus_next(); }
+                if this.picker.is_some() { this.close_model_picker(window, cx); }
+                if event.keystroke.modifiers.shift { window.focus_prev(cx); }
+                else { window.focus_next(cx); }
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -2299,7 +2299,7 @@ mod tests {
             );
             cx.update(|window, cx| {
                 view.update(cx, |view, cx| {
-                    view.close_model_picker(window);
+                    view.close_model_picker(window, cx);
                     cx.notify();
                 })
             });
@@ -2326,7 +2326,7 @@ mod tests {
                 .unwrap()
                 .attempt_timeout
                 .focus_handle(cx)
-                .focus(window)
+                .focus(window, cx)
         });
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("45");
@@ -2355,7 +2355,7 @@ mod tests {
                 12
             );
         });
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(
@@ -2370,11 +2370,11 @@ mod tests {
                 .unwrap()
                 .attempt_timeout
                 .focus_handle(cx)
-                .focus(window)
+                .focus(window, cx)
         });
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("0");
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(
@@ -2390,7 +2390,7 @@ mod tests {
                 .unwrap()
                 .attempt_timeout
                 .focus_handle(cx)
-                .focus(window)
+                .focus(window, cx)
         });
         cx.simulate_keystrokes("escape");
         cx.update(|_, cx| {
@@ -2421,7 +2421,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .focus_handle(cx)
-                .focus(window)
+                .focus(window, cx)
         });
         cx.simulate_input("preview-key-0123456789");
         cx.update(|_, cx| {
@@ -2435,7 +2435,7 @@ mod tests {
             );
             assert_eq!(view.read(cx).key_status(), Some(&KeyStatus::Missing));
         });
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(
@@ -2533,7 +2533,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 assert!(!view.has_key_operation());
-                view.model_focus[0].focus(window);
+                view.model_focus[0].focus(window, cx);
                 view.toggle_model_picker(0, window, cx);
                 view.catalog = CatalogState::Failed("Offline fixture".into());
                 assert!(

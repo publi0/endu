@@ -60,7 +60,7 @@ impl AppWindow {
             )
             .collect();
         // Stable, so entries recorded in the same millisecond keep their order.
-        items.sort_by(|left, right| right.0.cmp(&left.0));
+        items.sort_by_key(|item| std::cmp::Reverse(item.0));
         items.into_iter().map(|(_, item)| item).collect()
     }
 
@@ -115,7 +115,7 @@ impl AppWindow {
                 self.recovery_playback = Some(playback);
                 self.recovery_error = None;
                 cx.spawn(async move |this, cx| {
-                    gpui::Timer::after(wait).await;
+                    cx.background_executor().timer(wait).await;
                     let _ = this.update(cx, |this, cx| {
                         if this
                             .recovery_playback
@@ -241,7 +241,7 @@ impl AppWindow {
             .unwrap_or(0);
         let scroll = gpui::ScrollHandle::new();
         scroll.scroll_to_item(highlight);
-        gpui::Focusable::focus_handle(search.read(cx), cx).focus(window);
+        gpui::Focusable::focus_handle(search.read(cx), cx).focus(window, cx);
         self.recovery_model_picker = Some(RecoveryModelPicker {
             search,
             highlight,
@@ -257,7 +257,7 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         if self.recovery_model_picker.take().is_some() {
-            self.recovery_model_trigger.focus(window);
+            self.recovery_model_trigger.focus(window, cx);
             cx.notify();
         }
     }
@@ -282,7 +282,7 @@ impl AppWindow {
     ) {
         self.recovery_retry_model = choice;
         self.recovery_model_picker = None;
-        self.recovery_model_trigger.focus(window);
+        self.recovery_model_trigger.focus(window, cx);
         cx.notify();
     }
 
@@ -528,7 +528,7 @@ impl AppWindow {
         self.selected_history = None;
         self.recovery_delete_armed = false;
         self.recovery_error = None;
-        self.window_focus.focus(window);
+        self.window_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -662,7 +662,7 @@ impl AppWindow {
         self.history_copied_at = Some(copied_at);
         self.history_copied_count += 1;
         cx.spawn(async move |window, cx| {
-            gpui::Timer::after(HISTORY_COPIED_FOR).await;
+            cx.background_executor().timer(HISTORY_COPIED_FOR).await;
             let _ = window.update(cx, |this, cx| {
                 if this.history_copied_at == Some(copied_at) {
                     this.history_copied_at = None;
@@ -752,10 +752,16 @@ impl AppWindow {
                 .iter()
                 .position(|value| *value == self.settings.history_retention)
                 .unwrap_or(0);
-            self.history_retention_picker_state
-                .open(selected, HistoryRetention::ALL.len(), window);
+            self.history_retention_picker_state.open(
+                selected,
+                HistoryRetention::ALL.len(),
+                window,
+                cx,
+            );
         } else {
-            self.history_retention_picker_state.trigger.focus(window);
+            self.history_retention_picker_state
+                .trigger
+                .focus(window, cx);
         }
         cx.notify();
     }
@@ -768,7 +774,9 @@ impl AppWindow {
     ) {
         if self.set_history_retention(choice, cx) {
             self.history_retention_open = false;
-            self.history_retention_picker_state.trigger.focus(window);
+            self.history_retention_picker_state
+                .trigger
+                .focus(window, cx);
         }
         cx.notify();
     }
@@ -792,7 +800,7 @@ impl AppWindow {
             }
         } else if matches!(key, "escape" | "tab") {
             self.history_retention_open = false;
-            self.history_retention_picker_state.close(event, window);
+            self.history_retention_picker_state.close(event, window, cx);
         } else {
             return;
         }
@@ -842,7 +850,9 @@ impl AppWindow {
         self.history_removing = Some(item.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            gpui::Timer::after(Duration::from_millis(HISTORY_FOLD_MS)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(HISTORY_FOLD_MS))
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.history_removing = None;
                 this.remove_history_row(item, cx);
@@ -1784,7 +1794,7 @@ impl AppWindow {
             .into_any_element()
     }
 
-    pub(super) fn reconcile_recovery_focus(&self, window: &mut Window) {
+    pub(super) fn reconcile_recovery_focus(&self, window: &mut Window, cx: &mut App) {
         let selected = self
             .selected_recovery
             .as_ref()
@@ -1793,9 +1803,9 @@ impl AppWindow {
             && selected.is_none_or(|entry| entry.status == RecoveryStatus::Recovered)
         {
             if selected.is_some_and(|entry| entry.text.is_some()) {
-                self.recovery_action_focus[0].focus(window);
+                self.recovery_action_focus[0].focus(window, cx);
             } else {
-                self.window_focus.focus(window);
+                self.window_focus.focus(window, cx);
             }
         } else if selected.is_none()
             && self
@@ -1803,7 +1813,7 @@ impl AppWindow {
                 .iter()
                 .any(|focus| focus.is_focused(window))
         {
-            self.window_focus.focus(window);
+            self.window_focus.focus(window, cx);
         }
     }
 }

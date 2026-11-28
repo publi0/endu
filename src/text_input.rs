@@ -208,7 +208,6 @@ enum MouseSelection {
     Line(Range<usize>),
 }
 
-#[derive(Clone)]
 struct MultilineLayout {
     lines: Vec<WrappedLine>,
     line_height: Pixels,
@@ -482,7 +481,7 @@ impl TextInput {
             self.edited = false;
             cx.emit(Submitted);
             if !self.picker {
-                window.blur();
+                window.blur(cx);
             }
         }
     }
@@ -491,7 +490,7 @@ impl TextInput {
         self.edited = false;
         cx.emit(Dismissed);
         if !self.picker {
-            window.blur();
+            window.blur(cx);
         }
     }
 
@@ -603,7 +602,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         let offset = self.index_for_mouse_position(event.position);
         if event.modifiers.shift {
             self.select_to(offset, cx);
@@ -1060,14 +1059,6 @@ struct PrepaintState {
     scroll_y: Pixels,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -1314,6 +1305,8 @@ impl Element for TextElement {
             line.paint(
                 point(bounds.origin.x - prepaint.scroll_x, bounds.origin.y),
                 window.line_height(),
+                gpui::TextAlign::Left,
+                None,
                 window,
                 cx,
             )
@@ -1534,18 +1527,18 @@ mod tests {
         });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        cx.update(|window, cx| input.focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("24");
         assert!(
             events.borrow().is_empty(),
             "typing must not commit incomplete text"
         );
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         assert_eq!(*events.borrow(), ["blur"]);
 
-        cx.update(|window, cx| input.focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("35");
         cx.simulate_keystrokes("enter");
@@ -1556,18 +1549,18 @@ mod tests {
             "Enter must not also commit through blur"
         );
 
-        cx.update(|window, cx| input.focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
         cx.simulate_input("9");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(events.borrow().len(), 2);
 
-        cx.update(|window, cx| input.focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
         cx.simulate_input("1");
         cx.update(|window, cx| {
             let same_text = input.read(cx).text().to_owned();
             input.update(cx, |input, cx| input.set_text(same_text, cx));
-            window.blur();
+            window.blur(cx);
         });
         cx.run_until_parked();
         assert_eq!(

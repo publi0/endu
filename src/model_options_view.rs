@@ -309,7 +309,7 @@ impl ModelOptionsView {
         if available.len() > 1
             && let Some(handle) = self.model_tabs.get(index)
         {
-            handle.focus(window);
+            handle.focus(window, cx);
         }
         cx.notify();
     }
@@ -345,14 +345,15 @@ impl ModelOptionsView {
     fn toggle_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open == Some(Field::Language) {
             self.open = None;
-            self.language_picker.trigger.focus(window);
+            self.language_picker.trigger.focus(window, cx);
         } else {
             self.open = Some(Field::Language);
             let index = LANGUAGES
                 .iter()
                 .position(|(code, _)| *code == self.saved.language)
                 .unwrap_or(0);
-            self.language_picker.open(index, LANGUAGES.len(), window);
+            self.language_picker
+                .open(index, LANGUAGES.len(), window, cx);
         }
         cx.notify();
     }
@@ -361,7 +362,7 @@ impl ModelOptionsView {
             && self.commit(Field::Language, Edit::Language((*code).into()), cx)
         {
             self.open = None;
-            self.language_picker.trigger.focus(window);
+            self.language_picker.trigger.focus(window, cx);
         }
     }
     fn language_keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -371,7 +372,7 @@ impl ModelOptionsView {
             self.choose_language(self.language_picker.highlight, window, cx);
         } else if matches!(key, "escape" | "tab") {
             self.open = None;
-            self.language_picker.close(event, window);
+            self.language_picker.close(event, window, cx);
         } else {
             return;
         }
@@ -435,7 +436,7 @@ impl ModelOptionsView {
             .focus(|style| style.bg(rgb(SURFACE_HOVER)))
             .child(toggle(if enabled { 1.0 } else { 0.0 }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggles[index].focus(window);
+                this.toggles[index].focus(window, cx);
                 this.commit(field, Edit::Toggle(field, !enabled), cx);
             }))
             .into_any_element();
@@ -795,9 +796,9 @@ impl Render for ModelOptionsView {
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "tab" {
                     if event.keystroke.modifiers.shift {
-                        window.focus_prev();
+                        window.focus_prev(cx);
                     } else {
-                        window.focus_next();
+                        window.focus_next(cx);
                     }
                     cx.stop_propagation();
                 }
@@ -1128,7 +1129,7 @@ mod tests {
         // GPUI intentionally omits focus paths for an inactive native window.
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        cx.update(|window, cx| view.read(cx).context.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).context.focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("Updated context");
         cx.update(|_, cx| {
@@ -1139,7 +1140,7 @@ mod tests {
                 "Original context"
             )
         });
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
@@ -1167,14 +1168,14 @@ mod tests {
     ) {
         cx.update(|cx| cx.bind_keys(crate::text_input::key_bindings()));
         let (view, cx) = cx.add_window_view(|_, cx| ModelOptionsView::new(fixture(), true, cx));
-        cx.update(|window, cx| view.read(cx).temperature.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).temperature.focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("0.");
         cx.simulate_keystrokes("escape");
         cx.update(|window, cx| {
             assert_eq!(view.read(cx).temperature.read(cx).text(), "0.2");
             assert_eq!(view.read(cx).saved.temperature, Some(0.2));
-            view.read(cx).model_tabs[0].focus(window);
+            view.read(cx).model_tabs[0].clone().focus(window, cx);
         });
         cx.simulate_keystrokes("right");
         cx.update(|window, cx| {

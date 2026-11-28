@@ -1613,11 +1613,7 @@ fn mono<T>(
     selected_channel: Option<u16>,
     convert: impl Fn(&T) -> f32,
 ) -> Vec<f32> {
-    let mut out = Vec::with_capacity(if channels == 0 {
-        0
-    } else {
-        samples.len() / channels
-    });
+    let mut out = Vec::with_capacity(samples.len().checked_div(channels).unwrap_or(0));
     mono_into(samples, channels, selected_channel, convert, &mut out);
     out
 }

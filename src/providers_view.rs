@@ -236,9 +236,9 @@ mod tests {
                 .on_key_down(|event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "tab" {
                         if event.keystroke.modifiers.shift {
-                            window.focus_prev();
+                            window.focus_prev(cx);
                         } else {
-                            window.focus_next();
+                            window.focus_next(cx);
                         }
                         cx.stop_propagation();
                     }
@@ -257,9 +257,9 @@ mod tests {
         cx.run_until_parked();
         let collapsed = cx.debug_bounds("providers-advanced").unwrap();
         // All fixture keys are saved, so Advanced is the first Tab stop.
-        cx.update(|window, _| {
-            window.blur();
-            window.focus_next();
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
         });
         for key in ["enter", "space"] {
             cx.simulate_keystrokes(key);

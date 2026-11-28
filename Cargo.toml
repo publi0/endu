@@ -40,12 +40,12 @@ unicode-properties = { version = "0.1.4", default-features = false, features = [
 time = { version = "0.3.55", features = ["formatting"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-arboard = { version = "3.6.1", default-features = false }
 block2 = "0.6.2"
 core-graphics-types = "0.2.0"
 core-video = "0.6.1"
-gpui = { version = "0.2.2", default-features = false, features = ["font-kit"] }
-gpui-symbols = { version = "0.6.1", default-features = false, features = ["component", "cache"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["font-kit"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["font-kit"] }
+gpui-symbols = { path = "vendor/gpui-symbols", default-features = false, features = ["component", "cache"] }
 metal = "0.33.0"
 objc2 = "0.6.4"
 security-framework = "3.7.0"
@@ -57,4 +57,4 @@ objc2-quartz-core = { version = "0.3.2", features = ["CALayer"] }
 objc2-service-management = { version = "0.3.2", features = ["SMAppService"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui = { version = "0.2.2", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }

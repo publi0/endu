@@ -103,7 +103,9 @@ impl VocabularyView {
         }
         cx.spawn(async move |weak, cx| {
             loop {
-                gpui::Timer::after(Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
                 let rows = crate::openrouter::vocabulary_support::status();
                 let running = crate::openrouter::vocabulary_support::is_running();
                 let alive = weak
@@ -210,7 +212,7 @@ impl VocabularyView {
         candidate.terms.retain(|value| value != term);
         // Keep the draft intact when removing an existing chip.
         self.request(candidate, false, cx);
-        self.names.focus_handle(cx).focus(window);
+        self.names.focus_handle(cx).focus(window, cx);
     }
 
     fn remove_last(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -328,7 +330,7 @@ impl VocabularyView {
                     .bg(rgb(SURFACE_HOVER))
                     .focus(|chip| chip.border_color(rgb(ACCENT)))
                     .text_size(px(12.0))
-                    .on_click(move |_, window, _| click_focus.focus(window))
+                    .on_click(move |_, window, cx| click_focus.focus(window, cx))
                     .on_key_down(cx.listener(
                         move |this, event: &gpui::KeyDownEvent, window, cx| {
                             if event.keystroke.modifiers.platform
@@ -346,9 +348,9 @@ impl VocabularyView {
                                 }
                                 "tab" => {
                                     if event.keystroke.modifiers.shift {
-                                        window.focus_prev();
+                                        window.focus_prev(cx);
                                     } else {
-                                        window.focus_next();
+                                        window.focus_next(cx);
                                     }
                                     cx.stop_propagation();
                                     cx.notify();
@@ -420,9 +422,9 @@ impl VocabularyView {
                     .capture_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "tab" {
                             if event.keystroke.modifiers.shift {
-                                window.focus_prev();
+                                window.focus_prev(cx);
                             } else {
-                                window.focus_next();
+                                window.focus_next(cx);
                             }
                             cx.stop_propagation();
                             cx.notify();
@@ -453,7 +455,7 @@ impl VocabularyView {
             .focus(|row| row.bg(rgb(SURFACE_HOVER)))
             .on_click(cx.listener(move |this, event, window, cx| {
                 if matches!(event, gpui::ClickEvent::Mouse(_)) && enabled {
-                    this.focus[index].focus(window);
+                    this.focus[index].focus(window, cx);
                     this.choose(index, cx);
                 }
             }))
@@ -474,9 +476,9 @@ impl VocabularyView {
                         }
                         "tab" => {
                             if event.keystroke.modifiers.shift {
-                                window.focus_prev();
+                                window.focus_prev(cx);
                             } else {
-                                window.focus_next();
+                                window.focus_next(cx);
                             }
                             cx.stop_propagation();
                         }
@@ -747,7 +749,7 @@ mod tests {
         });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        cx.update(|window, cx| view.read(cx).names.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).names.focus_handle(cx).focus(window, cx));
         cx.simulate_input("Claude Code");
         cx.update(|_, cx| assert_eq!(view.read(cx).preferences.terms, ["OpenRouter"]));
         cx.simulate_keystrokes("enter");
@@ -759,14 +761,14 @@ mod tests {
             );
             assert!(view.read(cx).names.read(cx).text().is_empty());
             assert!(view.read(cx).names.focus_handle(cx).is_focused(window));
-            window.blur();
+            window.blur(cx);
         });
         cx.run_until_parked();
         assert_eq!(events.borrow().len(), 1);
-        cx.update(|window, cx| view.read(cx).names.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).names.focus_handle(cx).focus(window, cx));
         cx.simulate_input("Never saved");
         cx.simulate_keystrokes("escape");
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert!(view.read(cx).names.read(cx).text().is_empty());
@@ -776,9 +778,9 @@ mod tests {
             );
         });
         assert_eq!(events.borrow().len(), 1);
-        cx.update(|window, cx| view.read(cx).names.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).names.focus_handle(cx).focus(window, cx));
         cx.simulate_input("On blur");
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         assert_eq!(events.borrow().len(), 2);
         cx.update(|_, cx| assert_eq!(view.read(cx).preferences.terms.last().unwrap(), "On blur"));
@@ -805,7 +807,7 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         cx.update(|window, cx| {
-            view.read(cx).names.focus_handle(cx).focus(window);
+            view.read(cx).names.focus_handle(cx).focus(window, cx);
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                 "Claude Code\nNimbus-Files, GPUI".into(),
             ));
@@ -855,7 +857,7 @@ mod tests {
         });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        cx.update(|window, cx| view.read(cx).chips[0].1.focus(window));
+        cx.update(|window, cx| view.read(cx).chips[0].1.clone().focus(window, cx));
         cx.simulate_keystrokes("delete");
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -942,7 +944,7 @@ mod tests {
         });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        cx.update(|window, cx| view.read(cx).names.focus_handle(cx).focus(window));
+        cx.update(|window, cx| view.read(cx).names.focus_handle(cx).focus(window, cx));
         cx.simulate_input("Old draft");
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
@@ -952,7 +954,7 @@ mod tests {
                 assert!(this.pending(cx).is_none());
             })
         });
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
         assert_eq!(*events.borrow(), 0);
         cx.update(|_, cx| assert_eq!(view.read(cx).preferences.terms, ["Imported phrase"]));
@@ -980,7 +982,15 @@ mod tests {
         assert!(chips.size.height >= px(190.0));
         assert!(input.top() >= chips.bottom());
         assert!(input.bottom() < px(500.0));
-        cx.update(|window, cx| view.read(cx).chips.last().unwrap().1.focus(window));
+        cx.update(|window, cx| {
+            view.read(cx)
+                .chips
+                .last()
+                .unwrap()
+                .1
+                .clone()
+                .focus(window, cx)
+        });
         cx.run_until_parked();
         let last_selector: &'static str = Box::leak(
             format!("vocabulary-chip-{}", crate::vocabulary::MAX_TERMS - 1).into_boxed_str(),

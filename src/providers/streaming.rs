@@ -98,7 +98,9 @@ fn pcm16_rms(pcm: &[u8]) -> f64 {
         return 0.0;
     }
     let energy: f64 = pcm
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])).powi(2))
         .sum();
     (energy / samples as f64).sqrt()
@@ -112,7 +114,7 @@ struct DnsPermit;
 impl DnsPermit {
     fn acquire() -> Option<Self> {
         DNS_IN_FLIGHT
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < MAX_DNS_IN_FLIGHT).then_some(count + 1)
             })
             .ok()?;
@@ -127,7 +129,7 @@ impl Drop for DnsPermit {
 struct SessionPermit(Arc<AtomicUsize>);
 impl SessionPermit {
     fn acquire(pool: Arc<AtomicUsize>) -> Option<Self> {
-        pool.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        pool.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
             (count < MAX_SESSIONS).then_some(count + 1)
         })
         .ok()?;
@@ -572,7 +574,7 @@ impl LiveCapture {
         }
         // Keep sub-packet samples in Recording until a full 100 ms block exists.
         // Otherwise a 3 ms native callback would turn the 3.2 s queue into 96 ms.
-        for samples in remaining.chunks_exact(BLOCK) {
+        for samples in remaining.as_chunks::<BLOCK>().0 {
             match self.audio.try_send(AudioBlock {
                 start: self.queued,
                 samples: samples.to_vec(),

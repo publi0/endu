@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, eyre};
-use gpui::{App, Application, KeyBinding, Menu, MenuItem, SystemMenuType, Timer, WindowHandle};
+use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType, WindowHandle};
 
 use crate::app_settings::AppSettings;
 use crate::app_window::{AppWindow, AppWindowPreview};
@@ -95,7 +95,7 @@ impl Ui {
             Ok(handle) => {
                 let _ = handle.update(cx, |view, window, cx| {
                     show(view, cx);
-                    view.focus_pane(window);
+                    view.focus_pane(window, cx);
                 });
             }
             Err(error) => tracing::error!(%error, "could not open Endu"),
@@ -224,7 +224,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         })
     });
     let app_window: AppWindowSlot = Rc::new(RefCell::new(None));
-    let application = Application::new();
+    let application = gpui_platform::application();
     {
         let app_window = app_window.clone();
         let listener_start = listener_start.clone();
@@ -364,6 +364,7 @@ pub(crate) fn set_app_menus(cx: &mut App) {
     cx.set_menus(vec![
         Menu {
             name: "Endu".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action(t("About Endu"), ShowAbout),
                 MenuItem::separator(),
@@ -385,12 +386,14 @@ pub(crate) fn set_app_menus(cx: &mut App) {
         },
         Menu {
             name: t("File").into(),
+            disabled: false,
             items: vec![MenuItem::action(t("Close Window"), CloseWindow)],
         },
         // Text fields handle these through their own key context; the menu
         // makes the commands discoverable and lets macOS validate them.
         Menu {
             name: t("Edit").into(),
+            disabled: false,
             items: vec![
                 MenuItem::os_action(t("Undo"), Undo, gpui::OsAction::Undo),
                 MenuItem::os_action(t("Redo"), Redo, gpui::OsAction::Redo),
@@ -403,6 +406,7 @@ pub(crate) fn set_app_menus(cx: &mut App) {
         },
         Menu {
             name: t("Window").into(),
+            disabled: false,
             items: vec![
                 MenuItem::action(t("Minimize"), MinimizeWindow),
                 MenuItem::action(t("Enter Full Screen"), ToggleFullscreen),
@@ -497,7 +501,7 @@ async fn drive_ui(
     let mut update_check_at = Instant::now();
     loop {
         if shutdown.load(Ordering::Relaxed) || QUIT_REQUESTED.swap(false, Ordering::Relaxed) {
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
             return;
         }
         while let Ok(event) = indicator_events.try_recv() {
@@ -505,7 +509,7 @@ async fn drive_ui(
             if indicator.is_none() && matches!(event, DictationIndicatorEvent::Meter { .. }) {
                 continue;
             }
-            if let Err(error) = cx.update(|cx| {
+            cx.update(|cx| {
                 crate::status_item::handle_indicator(event);
                 match event {
                     DictationIndicatorEvent::JobReadyToPaste {
@@ -544,16 +548,13 @@ async fn drive_ui(
                 if let Some(indicator) = &mut indicator {
                     indicator.handle(event, cx);
                 }
-            }) {
-                tracing::error!(%error, "could not update the dictation indicator");
-                return;
-            }
+            });
         }
         if let Some(indicator) = &mut indicator {
-            let _ = cx.update(|cx| indicator.follow_pointer(cx));
+            cx.update(|cx| indicator.follow_pointer(cx));
         }
         if let Some(notice) = &mut paste_notice {
-            let _ = cx.update(|_| notice.maintain());
+            cx.update(|_| notice.maintain());
         }
         let mut animating = indicator
             .as_ref()
@@ -562,12 +563,12 @@ async fn drive_ui(
                 .as_ref()
                 .is_some_and(|notice| !notice.is_at_rest());
         if ui.status_actions.is_some() {
-            let _ = cx.update(|_| crate::status_item::animate());
+            cx.update(|_| crate::status_item::animate());
             animating |= crate::status_item::is_animating();
             if Instant::now() >= update_check_at {
                 update_check_at = Instant::now() + UPDATE_CHECK_INTERVAL;
                 let pending = crate::update_check::pending_update();
-                let _ = cx.update(|_| crate::status_item::set_pending_update(pending));
+                cx.update(|_| crate::status_item::set_pending_update(pending));
             }
         }
         while let Some(action) = ui
@@ -575,7 +576,7 @@ async fn drive_ui(
             .as_ref()
             .and_then(|actions| actions.try_recv().ok())
         {
-            let result = cx.update(|cx| match action {
+            cx.update(|cx| match action {
                 StatusItemAction::OpenSettings => {
                     ui.open_pane(cx, |window, cx| window.show_settings(cx))
                 }
@@ -616,17 +617,15 @@ async fn drive_ui(
                 StatusItemAction::RestartToUpdate => restart_to_update(&ui, cx),
                 StatusItemAction::Quit => cx.quit(),
             });
-            if let Err(error) = result {
-                tracing::error!(%error, "could not handle a menu bar action");
-                return;
-            }
         }
         if animating {
-            Timer::after(ACTIVE_UI_TURN).await;
+            cx.background_executor().timer(ACTIVE_UI_TURN).await;
         } else {
             // Nothing is recording, pending or fading on screen: sleep until
             // a sender rings instead of turning at display rate.
-            UI_WAKE.ring_or(Timer::after(IDLE_UI_TURN)).await;
+            UI_WAKE
+                .ring_or(cx.background_executor().timer(IDLE_UI_TURN))
+                .await;
         }
     }
 }
@@ -712,7 +711,7 @@ fn spawn_hud_preview(
     thread::spawn(move || {
         // Cycles in turn: normal speech ending in a check; a muted microphone
         // ("No audio" while recording and at the end); quiet speech ("Low audio").
-        for cycle in 0_u64.. {
+        for cycle in 0..=u64::MAX {
             let job_id = cycle;
             cancel.store(false, Ordering::Release);
             sender.send(DictationIndicatorEvent::Preparing);

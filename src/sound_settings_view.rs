@@ -111,11 +111,11 @@ impl SoundSettingsView {
     fn toggle_cues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cue_open {
             self.cue_open = false;
-            self.cue_picker.trigger.focus(window);
+            self.cue_picker.trigger.focus(window, cx);
         } else {
             self.cue_open = true;
             self.cue_picker
-                .open(self.start_cue.index(), StartCue::ALL.len(), window);
+                .open(self.start_cue.index(), StartCue::ALL.len(), window, cx);
         }
         cx.notify();
     }
@@ -125,7 +125,7 @@ impl SoundSettingsView {
             return;
         };
         self.cue_open = false;
-        self.cue_picker.trigger.focus(window);
+        self.cue_picker.trigger.focus(window, cx);
         // Choosing a cue previews it, like Play.
         self.played += 1;
         cx.emit(StartCueChange(cue));
@@ -139,7 +139,7 @@ impl SoundSettingsView {
             cx.notify();
         } else if matches!(key, "escape" | "tab") {
             self.cue_open = false;
-            self.cue_picker.close(event, window);
+            self.cue_picker.close(event, window, cx);
             cx.stop_propagation();
             cx.notify();
         } else if matches!(key, "enter" | "space") {
@@ -191,7 +191,7 @@ impl SoundSettingsView {
                 .on_key_down(cx.listener(Self::cue_keys))
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                     this.cue_open = false;
-                    this.cue_picker.trigger.focus(window);
+                    this.cue_picker.trigger.focus(window, cx);
                     cx.notify();
                 }))
                 .child(
@@ -322,9 +322,9 @@ impl SoundSettingsView {
             }
             "tab" => {
                 if modifiers.shift {
-                    window.focus_prev();
+                    window.focus_prev(cx);
                 } else {
-                    window.focus_next();
+                    window.focus_next(cx);
                 }
                 cx.stop_propagation();
                 return;
@@ -332,7 +332,7 @@ impl SoundSettingsView {
             _ => return,
         };
         self.focus_index[sound.index()] = next;
-        self.focus[sound.index()][next].focus(window);
+        self.focus[sound.index()][next].focus(window, cx);
         cx.notify();
         cx.stop_propagation();
     }
@@ -366,7 +366,7 @@ impl SoundSettingsView {
                 .child(crate::desktop_ui::control_label(LABELS[index]))
                 .on_click(cx.listener(move |this, event, window, cx| {
                     if matches!(event, gpui::ClickEvent::Mouse(_)) {
-                        this.focus[row][index].focus(window);
+                        this.focus[row][index].focus(window, cx);
                         this.choose(sound, index, cx);
                     }
                 }))
@@ -496,7 +496,7 @@ mod tests {
                 received.borrow_mut().push(*event)
             })
             .detach();
-            view.read(cx).cue_picker.trigger.focus(window);
+            view.read(cx).cue_picker.trigger.clone().focus(window, cx);
         });
         cx.simulate_keystrokes("down");
         cx.update(|window, cx| {
@@ -531,7 +531,7 @@ mod tests {
                 *received.borrow_mut() += 1
             })
             .detach();
-            view.read(cx).play_focus.focus(window);
+            view.read(cx).play_focus.clone().focus(window, cx);
         });
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
@@ -555,7 +555,7 @@ mod tests {
                 received.borrow_mut().push(*event)
             })
             .detach();
-            view.read(cx).focus_handle(cx).focus(window);
+            view.read(cx).focus_handle(cx).focus(window, cx);
         });
         cx.simulate_keystrokes("right enter");
         cx.simulate_event(gpui::KeyUpEvent {
@@ -610,7 +610,7 @@ mod tests {
             });
             // Re-entering the control after an external import starts at its
             // imported selection, then Tab follows the other imported levels.
-            view.read(cx).focus_handle(cx).focus(window);
+            view.read(cx).focus_handle(cx).focus(window, cx);
         });
         cx.simulate_keystrokes("tab enter shift-tab enter");
         assert_eq!(
