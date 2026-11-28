@@ -36,10 +36,7 @@ pub fn local_timestamp(year: i32, month: i32, day: i32, hour: i32, minute: i32) 
 #[cfg(windows)]
 mod windows_time {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows::Win32::System::Time::{
-        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
-        TzSpecificLocalTimeToSystemTime,
-    };
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
     /// 100 ns intervals between 1601-01-01 and the Unix epoch.
     const EPOCH_DIFFERENCE: i64 = 116_444_736_000_000_000;
@@ -70,6 +67,7 @@ mod windows_time {
 
     #[cfg(test)]
     pub(super) fn from_local(local: SYSTEMTIME) -> Option<i64> {
+        use windows::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
         let mut utc = SYSTEMTIME::default();
         let mut file_time = FILETIME::default();
         // SAFETY: As above.

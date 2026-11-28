@@ -23,6 +23,7 @@ mod doorbell;
 mod events;
 mod feedback;
 mod history;
+mod hud_model;
 mod hud_settings;
 mod hud_settings_view;
 mod instance;

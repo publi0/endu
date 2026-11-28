@@ -496,7 +496,7 @@ fn submit_if_current(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 impl Paster {
     /// A paster over `clipboard`, for platform clipboard tests.
     pub(crate) fn with_clipboard(clipboard: Clipboard, activity: InputActivity) -> Self {

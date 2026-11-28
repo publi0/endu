@@ -28,6 +28,7 @@ impl HudPosition {
     /// Cocoa's window top, keeping the visible content an equal distance from
     /// either edge of visibleFrame. The transparent HUD margins stay outside
     /// that spacing; Dock/menu-bar sizes and negative screen origins are valid.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn window_top(
         self,
         visible_bottom: f64,

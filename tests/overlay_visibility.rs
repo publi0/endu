@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 // AppKit window operations must run on the OS main thread. This native harness
 // exercises the production recovery code without microphone, settings or keys.
 #[cfg(target_os = "macos")]

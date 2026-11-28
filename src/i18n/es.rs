@@ -1523,6 +1523,14 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Auto-paste paused. Use Paste Last Dictation in the\nmenu bar to insert the text in the app you choose.",
         "Pegado automático en pausa. Usa Pegar último dictado en la\nbarra de menús para insertar el texto en la app que elijas.",
     ),
+    (
+        "Auto-paste did not complete. Press Ctrl+V\nto paste the text in the app you choose.",
+        "El pegado automático no se completó. Pulsa Ctrl+V\npara pegar el texto en la app que elijas.",
+    ),
+    (
+        "Auto-paste paused. Use Paste Last Dictation in the\ntray menu to insert the text in the app you choose.",
+        "Pegado automático en pausa. Usa Pegar último dictado en el\nmenú de la bandeja para insertar el texto en la app que elijas.",
+    ),
     ("Import / export", "Importar / exportar"),
     ("older records excluded", "registros antiguos excluidos"),
     ("transcribing", "transcribiendo"),

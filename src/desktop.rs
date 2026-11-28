@@ -41,6 +41,7 @@ const IDLE_UI_TURN: Duration = UPDATE_CHECK_INTERVAL;
 
 /// Asks the desktop loop to quit on its next tick. Safe from any thread;
 /// used by the update relaunch so `open` can hand off to the new bundle.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn request_quit() {
     QUIT_REQUESTED.store(true, Ordering::Relaxed);
     wake_ui();
@@ -431,9 +432,11 @@ macro_rules! primary {
 }
 
 fn install_menus(cx: &mut App, ui: &Rc<Ui>) {
+    #[cfg(target_os = "macos")]
+    use crate::app_window::MinimizeWindow;
     use crate::app_window::{
-        CloseWindow, HideApplication, MinimizeWindow, QuitApplication, ShowAbout, ShowHistory,
-        ShowHud, ShowMicrophone, ShowModels, ShowPostProcessing, ShowProviders, ShowSettings,
+        CloseWindow, HideApplication, QuitApplication, ShowAbout, ShowHistory, ShowHud,
+        ShowMicrophone, ShowModels, ShowPostProcessing, ShowProviders, ShowSettings,
         ShowStatistics, ToggleFullscreen,
     };
     cx.bind_keys([

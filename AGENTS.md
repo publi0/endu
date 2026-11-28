@@ -32,10 +32,13 @@ Only modules whose name does not say enough:
 - `listener`: the hotkey control loop; owns the shortcut machine, the
   microphone timeline and the pipeline.
 - `platform`: every operating-system service the portable modules use, behind
-  one API. `platform/macos` is the shipped implementation; `fallback` keeps
-  other targets compiling with conservative behaviour until a `windows` or
-  `linux` module replaces it. Portable modules never call OS APIs directly;
-  a new native need gets a `platform` item on every target.
+  one API. `platform/macos` is the shipped implementation; `platform/windows`
+  is the port (not yet validated on Windows), taking what it lacks from
+  `fallback`, which keeps every other target compiling with conservative
+  behaviour. Portable modules never call OS APIs directly; a new native need
+  gets a `platform` item on every target. Windows key codes and flags are
+  translated into the macOS ones (`windows/keymap`); its pure translation
+  and HUD painting run in the macOS test suite too.
 - `suppression`: input events and the dictation-hotkey state machine; the
   macOS event tap behind `InputMonitor` is `platform::event_tap`.
 - `dictation_audio`: the authoritative microphone timeline, stream lifecycle
@@ -56,8 +59,9 @@ Only modules whose name does not say enough:
   The interface is GPUI on every platform; the menu bar item, paste notice,
   HUD panel, Launch at Login and update relaunch are `platform` items.
 - `dictation_indicator`, `overlay_visibility`: HUD events and keeping
-  overlays on the active Space; the click-through Metal HUD is
-  `platform::dictation_hud`.
+  overlays on the active Space. `hud_model` is the HUD's behaviour and the
+  frame it describes; `platform::dictation_hud` draws it (Metal on macOS,
+  the same shader math on the CPU on Windows; keep the two in step).
 
 ## Invariants
 
@@ -265,9 +269,10 @@ scripts/check-local.sh
 
 It must pass. It runs `cargo fmt --check`, `cargo clippy --all-targets -D
 warnings`, the full `cargo test` suite, shell syntax checks, the Python
-script tests and `git diff --check`, and cross-compiles the binary for
-`x86_64-pc-windows-gnu` when `cargo-zigbuild`, `mingw-w64` and that target
-are installed (it says when it skips). Use `--release` only when changing
+script tests and `git diff --check`, and for `x86_64-pc-windows-gnu` runs
+Clippy with `-D warnings` and links the binary and its tests when
+`cargo-zigbuild`, `mingw-w64` and that target are installed (it says when it
+skips). Nothing runs the Windows build here. Use `--release` only when changing
 release optimization or mode-dependent behaviour, or chasing a release-only
 regression.
 

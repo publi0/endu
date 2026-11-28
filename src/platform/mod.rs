@@ -37,6 +37,7 @@ pub use windows::{
 #[path = "windows"]
 #[allow(dead_code)]
 mod windows_pure {
+    mod hud_paint;
     mod key_events;
     pub(crate) mod keymap;
 }

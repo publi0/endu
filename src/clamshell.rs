@@ -48,6 +48,7 @@ pub fn on_change(callback: impl Fn() + Send + Sync + 'static) -> WakeGuard {
 }
 
 /// Called by the platform when the lid opens or closes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn notify_change() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
     let wakes = WAKES.lock().unwrap_or_else(|error| error.into_inner());
