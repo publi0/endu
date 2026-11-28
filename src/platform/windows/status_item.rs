@@ -332,13 +332,17 @@ unsafe extern "system" fn tray_window(
         return LRESULT(0);
     }
     let recreated = TRAY.with(|tray| {
-        tray.borrow()
-            .as_ref()
+        tray.try_borrow()
+            .ok()
+            .as_deref()
+            .and_then(Option::as_ref)
             .is_some_and(|tray| tray.taskbar_created != 0 && message == tray.taskbar_created)
     });
     if recreated {
         TRAY.with(|tray| {
-            if let Some(tray) = tray.borrow().as_ref() {
+            if let Ok(tray) = tray.try_borrow()
+                && let Some(tray) = tray.as_ref()
+            {
                 add_icon(tray);
             }
         });
@@ -351,8 +355,10 @@ unsafe extern "system" fn tray_window(
 /// Queues a menu action and wakes the UI loop, which sleeps while idle.
 fn send(action: StatusItemAction) {
     let sent = TRAY.with(|tray| {
-        tray.borrow()
-            .as_ref()
+        tray.try_borrow()
+            .ok()
+            .as_deref()
+            .and_then(Option::as_ref)
             .is_some_and(|tray| tray.actions.try_send(action).is_ok())
     });
     if sent {
@@ -435,7 +441,12 @@ pub fn installed() -> bool {
 
 fn update(change: impl FnOnce(&mut Tray)) {
     TRAY.with(|tray| {
-        if let Some(tray) = tray.borrow_mut().as_mut() {
+        // Windows can deliver the tray's own messages while an update calls
+        // into the shell; those never wait on this one.
+        let Ok(mut tray) = tray.try_borrow_mut() else {
+            return;
+        };
+        if let Some(tray) = tray.as_mut() {
             let before = (
                 tray.phase,
                 tray.ready_to_paste,
@@ -520,7 +531,7 @@ fn attach(menu: HMENU, child: HMENU, title: &str) {
 fn build_menu(builder: &mut MenuBuilder) -> Option<HMENU> {
     let menu = submenu()?;
     let (phase, ready_to_paste, update_version, history, recovery) = TRAY.with(|tray| {
-        let tray = tray.borrow();
+        let tray = tray.try_borrow().ok()?;
         let tray = tray.as_ref()?;
         Some((
             tray.phase,

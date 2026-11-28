@@ -312,7 +312,10 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
     };
     let capture_at = CaptureInstant::now();
     let action = HOOKS.with(|slot| {
-        let mut slot = slot.borrow_mut();
+        // Never re-entered in practice; if it were, pass the key through.
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return Action::Pass;
+        };
         let Some(thread) = slot.as_mut() else {
             return Action::Pass;
         };
