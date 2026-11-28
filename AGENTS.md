@@ -53,6 +53,8 @@ Only modules whose name does not say enough:
 - `context`: the foreground application captured at recording start.
 - `recording_recovery`: private clip persistence and the isolated Retry worker.
 - `desktop`: the GPUI app, menus, menu bar item, HUD and listener lifetime.
+  The interface is GPUI on every platform; the menu bar item, paste notice,
+  HUD panel, Launch at Login and update relaunch are `platform` items.
 - `dictation_indicator`, `overlay_visibility`: HUD events and keeping
   overlays on the active Space; the click-through Metal HUD is
   `platform::dictation_hud`.
@@ -246,6 +248,9 @@ Only modules whose name does not say enough:
 - `i18n`: English text is the key (`t("…")`, `tf!`); a test fails on a
   missing translation. Never translate identifiers, serialized values, logs or
   text the code compares; translate at display.
+- System icons go through `desktop_ui::symbol` (SF Symbols on macOS) and
+  keyboard shortcuts through the platform's modifier (`primary!` in
+  `desktop`, per-platform `text_input` bindings); never hard-code Command.
 - Brand assets live in `resources/brand/`. The sidebar shows only the
   wordmark, with no tagline; the icon lives in the Dock and menu bar.
 

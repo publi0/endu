@@ -10,13 +10,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSEvent, NSScreen, NSWorkspace};
 use objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
 
-use crate::hud_settings::{HudPreferences, HudScreen, MonitorId};
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MonitorChoice {
-    pub id: MonitorId,
-    pub name: String,
-}
+use crate::hud_settings::{HudPreferences, HudScreen, MonitorChoice, MonitorId};
 
 pub struct ResolvedScreen {
     /// The screen's visible frame, its top kept below the notch.

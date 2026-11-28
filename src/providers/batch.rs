@@ -1787,7 +1787,7 @@ impl Chain<'_> {
 }
 
 fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(not(test))]
     if crate::SHUTDOWN.load(Ordering::Acquire) {
         bail!("Transcription stopped during shutdown.");
     }

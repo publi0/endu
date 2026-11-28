@@ -14,7 +14,8 @@ use crate::desktop_ui::{
     picker_open_key, picker_popup, rgb, settings_panel, settings_row, settings_section_label,
     toggle,
 };
-use crate::hud_screen::{self, MonitorChoice};
+use crate::hud_screen;
+use crate::hud_settings::MonitorChoice;
 use crate::hud_settings::{
     HudBrightness, HudColor, HudPosition, HudPreferences, HudScreen, HudSize, MAX_EDGE_DISTANCE,
     MIN_EDGE_DISTANCE, MonitorId,

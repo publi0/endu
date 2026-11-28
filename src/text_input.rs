@@ -67,9 +67,10 @@ pub struct EditFinished;
 pub struct Navigate(pub i32);
 pub struct Dismissed;
 
-/// Key bindings required by [`TextInput`].
+/// Key bindings required by [`TextInput`]: the shared ones plus the
+/// platform's own editing conventions.
 pub fn key_bindings() -> Vec<KeyBinding> {
-    vec![
+    let mut bindings = vec![
         KeyBinding::new("backspace", Backspace, Some("TextInput")),
         KeyBinding::new("delete", Delete, Some("TextInput")),
         KeyBinding::new("left", Left, Some("TextInput")),
@@ -80,6 +81,18 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-right", SelectRight, Some("TextInput")),
         KeyBinding::new("shift-up", SelectUp, Some("TextInput")),
         KeyBinding::new("shift-down", SelectDown, Some("TextInput")),
+        KeyBinding::new("home", Home, Some("TextInput")),
+        KeyBinding::new("end", End, Some("TextInput")),
+        KeyBinding::new("enter", Enter, Some("TextInput")),
+        KeyBinding::new("escape", Escape, Some("TextInput")),
+    ];
+    bindings.extend(platform_key_bindings());
+    bindings
+}
+
+#[cfg(target_os = "macos")]
+fn platform_key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("alt-left", WordLeft, Some("TextInput")),
         KeyBinding::new("alt-right", WordRight, Some("TextInput")),
         KeyBinding::new("shift-alt-left", SelectWordLeft, Some("TextInput")),
@@ -104,16 +117,42 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-v", Paste, Some("TextInput")),
         KeyBinding::new("cmd-c", Copy, Some("TextInput")),
         KeyBinding::new("cmd-x", Cut, Some("TextInput")),
-        KeyBinding::new("home", Home, Some("TextInput")),
-        KeyBinding::new("end", End, Some("TextInput")),
-        KeyBinding::new("enter", Enter, Some("TextInput")),
         KeyBinding::new("alt-backspace", DeleteWordBackward, Some("TextInput")),
         KeyBinding::new("alt-delete", DeleteWordForward, Some("TextInput")),
         KeyBinding::new("cmd-backspace", DeleteToLineStart, Some("TextInput")),
-        KeyBinding::new("escape", Escape, Some("TextInput")),
         KeyBinding::new("cmd-z", Undo, Some("TextInput")),
         KeyBinding::new("shift-cmd-z", Redo, Some("TextInput")),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
+    ]
+}
+
+/// Windows and Linux editing conventions: Control for words and commands,
+/// Home and End for lines (shared above).
+#[cfg(not(target_os = "macos"))]
+fn platform_key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("ctrl-left", WordLeft, Some("TextInput")),
+        KeyBinding::new("ctrl-right", WordRight, Some("TextInput")),
+        KeyBinding::new("shift-ctrl-left", SelectWordLeft, Some("TextInput")),
+        KeyBinding::new("shift-ctrl-right", SelectWordRight, Some("TextInput")),
+        KeyBinding::new("shift-home", SelectLineStart, Some("TextInput")),
+        KeyBinding::new("shift-end", SelectLineEnd, Some("TextInput")),
+        KeyBinding::new("ctrl-home", DocumentStart, Some("TextInput")),
+        KeyBinding::new("ctrl-end", DocumentEnd, Some("TextInput")),
+        KeyBinding::new("shift-ctrl-home", SelectDocumentStart, Some("TextInput")),
+        KeyBinding::new("shift-ctrl-end", SelectDocumentEnd, Some("TextInput")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
+        KeyBinding::new("ctrl-v", Paste, Some("TextInput")),
+        KeyBinding::new("shift-insert", Paste, Some("TextInput")),
+        KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
+        KeyBinding::new("ctrl-insert", Copy, Some("TextInput")),
+        KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
+        KeyBinding::new("shift-delete", Cut, Some("TextInput")),
+        KeyBinding::new("ctrl-backspace", DeleteWordBackward, Some("TextInput")),
+        KeyBinding::new("ctrl-delete", DeleteWordForward, Some("TextInput")),
+        KeyBinding::new("ctrl-z", Undo, Some("TextInput")),
+        KeyBinding::new("ctrl-y", Redo, Some("TextInput")),
+        KeyBinding::new("shift-ctrl-z", Redo, Some("TextInput")),
     ]
 }
 

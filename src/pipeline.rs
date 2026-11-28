@@ -1132,16 +1132,7 @@ fn join_worker(worker: Option<thread::JoinHandle<()>>, name: &str) {
 }
 
 fn prioritize_transcription_thread() {
-    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
-    unsafe extern "C" {
-        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-    }
-    // SAFETY: configures only the calling thread through the public macOS
-    // pthread QoS API; relative priority zero is valid for this class.
-    let status = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) };
-    if status != 0 {
-        tracing::warn!(status, "could not raise dictation transcription QoS");
-    }
+    crate::platform::app::prioritize_current_thread();
 }
 
 fn queue_error(error: TrySendError<impl Sized>) -> &'static str {

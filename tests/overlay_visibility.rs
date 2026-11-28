@@ -2,7 +2,7 @@
 // exercises the production recovery code without microphone, settings or keys.
 #[cfg(target_os = "macos")]
 #[allow(dead_code, unused_imports)]
-#[path = "../src/overlay_visibility.rs"]
+#[path = "../src/platform/macos/overlay_visibility.rs"]
 mod overlay_visibility;
 
 const NATIVE_TEST: &str =

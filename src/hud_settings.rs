@@ -347,6 +347,13 @@ pub fn current() -> HudPreferences {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// A display the HUD can be pinned to, as the platform lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MonitorChoice {
+    pub id: MonitorId,
+    pub name: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

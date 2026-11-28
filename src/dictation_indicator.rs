@@ -3,7 +3,6 @@
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
-#[cfg(target_os = "macos")]
 pub use crate::platform::dictation_hud::DictationIndicatorUi;
 
 #[derive(Clone, Copy, Debug)]
@@ -56,7 +55,6 @@ pub struct DictationIndicatorSender(Sender<DictationIndicatorEvent>);
 impl DictationIndicatorSender {
     pub fn send(&self, event: DictationIndicatorEvent) {
         if self.0.send(event).is_ok() {
-            #[cfg(target_os = "macos")]
             crate::desktop::wake_ui();
         }
     }

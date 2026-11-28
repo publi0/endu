@@ -10,11 +10,9 @@ pub mod catalog;
 pub mod form;
 pub(crate) mod http;
 pub mod report;
-#[cfg(target_os = "macos")]
 pub mod settings_view;
 pub mod stats;
 pub mod stats_dashboard;
-#[cfg(target_os = "macos")]
 pub mod stats_view;
 pub mod transcribe;
 pub(crate) mod vad;
@@ -372,7 +370,6 @@ pub fn validate_key(key: &str) -> Result<&str> {
 ///
 /// Goes through `/usr/bin/security`, like every provider key, so access
 /// survives Hex updates without new password prompts.
-#[cfg(target_os = "macos")]
 pub fn store_keychain_key(key: &str) -> Result<()> {
     let key = validate_key(key)?;
     crate::providers::keys::store_secret(KEYCHAIN_ACCOUNT, key)?;
@@ -391,7 +388,6 @@ pub fn store_keychain_key(key: &str) -> Result<()> {
 }
 
 /// Remove the key from the login Keychain. Blocking.
-#[cfg(target_os = "macos")]
 pub fn delete_keychain_key() -> Result<()> {
     let result = crate::providers::keys::delete_secret(KEYCHAIN_ACCOUNT);
     forget_cached_key();
@@ -400,16 +396,6 @@ pub fn delete_keychain_key() -> Result<()> {
         bail!("The key is still in the Keychain.");
     }
     Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn store_keychain_key(_key: &str) -> Result<()> {
-    bail!("The Keychain is only available on macOS; set OPENROUTER_API_KEY instead.")
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn delete_keychain_key() -> Result<()> {
-    bail!("The Keychain is only available on macOS.")
 }
 
 /// Ask OpenRouter about the key in use. Blocking; makes one GET request.

@@ -1441,14 +1441,14 @@ impl OpenRouterSettings {
                             .flex()
                             .items_center()
                             .gap(px(3.0))
-                            .child(
-                                div().size(px(10.0)).flex_none().child(
-                                    gpui_symbols::Icon::new(symbol)
-                                        .size(px(10.0))
-                                        .color(rgb(MUTED))
-                                        .rendering_mode(gpui_symbols::RenderingMode::Monochrome),
+                            .child(div().size(px(10.0)).flex_none().child(
+                                crate::desktop_ui::symbol(
+                                    symbol,
+                                    MUTED,
+                                    10.0,
+                                    crate::desktop_ui::SymbolWeight::Regular,
                                 ),
-                            )
+                            ))
                             .child(
                                 div()
                                     .debug_selector(move || label_selector.clone())

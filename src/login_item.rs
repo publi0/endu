@@ -1,41 +1,13 @@
-use color_eyre::eyre::{Result, eyre};
-use objc2_service_management::{SMAppService, SMAppServiceStatus};
+//! Launch at Login, answered by a worker thread so the window never blocks.
+//! The platform registers and reports the login item.
+
+use crate::platform::login_item::{open_settings, set_enabled, status};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoginItemStatus {
     Disabled,
     Enabled,
     RequiresApproval,
-}
-
-fn status() -> Result<LoginItemStatus> {
-    // SAFETY: mainAppService and status do not retain caller-owned pointers.
-    let status = unsafe { SMAppService::mainAppService().status() };
-    match status {
-        SMAppServiceStatus::NotRegistered | SMAppServiceStatus::NotFound => {
-            Ok(LoginItemStatus::Disabled)
-        }
-        SMAppServiceStatus::Enabled => Ok(LoginItemStatus::Enabled),
-        SMAppServiceStatus::RequiresApproval => Ok(LoginItemStatus::RequiresApproval),
-        _ => Err(eyre!("macOS returned an unknown login item status")),
-    }
-}
-
-fn set_enabled(enabled: bool) -> Result<LoginItemStatus> {
-    // SAFETY: SMAppService owns the NSError produced by these synchronous APIs.
-    let service = unsafe { SMAppService::mainAppService() };
-    let current = status()?;
-    if enabled && current == LoginItemStatus::Disabled {
-        unsafe { service.registerAndReturnError() }.map_err(|error| eyre!(error.to_string()))?;
-    } else if !enabled && current != LoginItemStatus::Disabled {
-        unsafe { service.unregisterAndReturnError() }.map_err(|error| eyre!(error.to_string()))?;
-    }
-    status()
-}
-
-fn open_settings() {
-    // SAFETY: This asks macOS to open its Login Items settings pane.
-    unsafe { SMAppService::openSystemSettingsLoginItems() };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,22 +39,21 @@ pub struct LoginItemWorker {
 impl LoginItemWorker {
     pub fn new() -> Result<Self, String> {
         Self::with_handler(|request| {
-            objc2::rc::autoreleasepool(|_| {
-                let result = match request {
-                    LoginItemRequest::Status => status(),
-                    LoginItemRequest::SetEnabled(enabled) => set_enabled(enabled),
-                    LoginItemRequest::OpenSettings => {
-                        open_settings();
-                        status()
-                    }
-                };
-                result.map_err(|error| LoginItemFailure {
-                    // Registration may change macOS state even when it reports an error.
-                    status: matches!(request, LoginItemRequest::SetEnabled(_))
-                        .then(|| status().ok())
-                        .flatten(),
-                    message: error.to_string(),
-                })
+            let result = match request {
+                LoginItemRequest::Status => status(),
+                LoginItemRequest::SetEnabled(enabled) => set_enabled(enabled),
+                LoginItemRequest::OpenSettings => {
+                    open_settings();
+                    status()
+                }
+            };
+            result.map_err(|error| LoginItemFailure {
+                // Registration may change the system's state even when it
+                // reports an error.
+                status: matches!(request, LoginItemRequest::SetEnabled(_))
+                    .then(|| status().ok())
+                    .flatten(),
+                message: error.to_string(),
             })
         })
     }

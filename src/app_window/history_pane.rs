@@ -593,13 +593,12 @@ impl AppWindow {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            gpui_symbols::Icon::new("chevron.left")
-                                .size(px(10.0))
-                                .color(rgb(MUTED))
-                                .weight(gpui_symbols::SymbolWeight::Semibold)
-                                .rendering_mode(gpui_symbols::RenderingMode::Monochrome),
-                        )
+                        .child(crate::desktop_ui::symbol(
+                            "chevron.left",
+                            MUTED,
+                            10.0,
+                            crate::desktop_ui::SymbolWeight::Semibold,
+                        ))
                         .child(t("History")),
                 )
                 .id("history-back")

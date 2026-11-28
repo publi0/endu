@@ -220,12 +220,66 @@ fn navigation_icon(icon: NavigationIcon, selected: bool) -> AnyElement {
 }
 
 fn disclosure_chevron() -> AnyElement {
-    gpui_symbols::Icon::new("chevron.down")
-        .size(px(10.0))
-        .color(rgb(MUTED))
-        .weight(gpui_symbols::SymbolWeight::Medium)
-        .rendering_mode(gpui_symbols::RenderingMode::Monochrome)
+    symbol("chevron.down", MUTED, 10.0, SymbolWeight::Medium)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SymbolWeight {
+    Regular,
+    Medium,
+    Semibold,
+}
+
+/// A system symbol in one theme color: SF Symbols on macOS. Elsewhere a
+/// text glyph stands in until the port draws its own icons.
+pub(crate) fn symbol(
+    name: &'static str,
+    color: ThemeColor,
+    size: f32,
+    weight: SymbolWeight,
+) -> AnyElement {
+    #[cfg(target_os = "macos")]
+    {
+        let icon = gpui_symbols::Icon::new(name)
+            .size(px(size))
+            .color(rgb(color))
+            .rendering_mode(gpui_symbols::RenderingMode::Monochrome);
+        match weight {
+            SymbolWeight::Regular => icon,
+            SymbolWeight::Medium => icon.weight(gpui_symbols::SymbolWeight::Medium),
+            SymbolWeight::Semibold => icon.weight(gpui_symbols::SymbolWeight::Semibold),
+        }
         .into_any_element()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let glyph = match name {
+            "checkmark" => "✓",
+            "checkmark.circle.fill" => "✔",
+            "xmark.circle.fill" => "✕",
+            "chevron.down" => "⌄",
+            "chevron.right" => "›",
+            "chevron.left" => "‹",
+            "trash" | "trash.fill" => "🗑",
+            "doc.on.doc" | "doc" => "⧉",
+            "bolt.fill" => "⚡",
+            "sparkles" => "✦",
+            "number" => "#",
+            "text.alignleft" => "≡",
+            "textformat" => "Aa",
+            _ => "•",
+        };
+        div()
+            .flex_none()
+            .text_size(px(size))
+            .line_height(px(size))
+            .text_color(rgb(color))
+            .when(weight != SymbolWeight::Regular, |text| {
+                text.font_weight(FontWeight::SEMIBOLD)
+            })
+            .child(glyph)
+            .into_any_element()
+    }
 }
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 220.0;
@@ -843,16 +897,8 @@ pub(crate) fn icon_button(
 }
 
 /// An SF Symbol in one theme color.
-pub(crate) fn symbol_icon(
-    symbol: &'static str,
-    color: ThemeColor,
-    size: f32,
-) -> gpui_symbols::Icon {
-    gpui_symbols::Icon::new(symbol)
-        .size(px(size))
-        .color(rgb(color))
-        .weight(gpui_symbols::SymbolWeight::Medium)
-        .rendering_mode(gpui_symbols::RenderingMode::Monochrome)
+pub(crate) fn symbol_icon(name: &'static str, color: ThemeColor, size: f32) -> AnyElement {
+    symbol(name, color, size, SymbolWeight::Medium)
 }
 
 /// The GitHub mark, from the 16-unit octicon in absolute coordinates: an
@@ -1172,17 +1218,16 @@ pub(crate) fn disclosure_header(label: &'static str, detail: &'static str, open:
         .text_color(rgb(MUTED))
         .hover(|header| header.text_color(rgb(TEXT_SOFT)))
         .focus(|header| header.border_color(rgb(ACCENT)))
-        .child(
-            gpui_symbols::Icon::new(if open {
+        .child(symbol(
+            if open {
                 "chevron.down"
             } else {
                 "chevron.right"
-            })
-            .size(px(9.0))
-            .color(rgb(MUTED))
-            .weight(gpui_symbols::SymbolWeight::Semibold)
-            .rendering_mode(gpui_symbols::RenderingMode::Monochrome),
-        )
+            },
+            MUTED,
+            9.0,
+            SymbolWeight::Semibold,
+        ))
         .child(label)
         .child(
             div()
@@ -1510,10 +1555,7 @@ pub(crate) fn reduce_motion() -> bool {
     // The preference rarely changes; read it at most once a second.
     if now.saturating_sub(CHECKED_AT_MS.load(Ordering::Relaxed)) >= 1_000 {
         CHECKED_AT_MS.store(now, Ordering::Relaxed);
-        REDUCE.store(
-            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
-            Ordering::Relaxed,
-        );
+        REDUCE.store(crate::platform::app::reduce_motion(), Ordering::Relaxed);
     }
     REDUCE.load(Ordering::Relaxed)
 }

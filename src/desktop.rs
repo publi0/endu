@@ -113,9 +113,9 @@ fn should_open_app_on_launch(
 }
 
 pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
-    let Some(mtm) = objc2::MainThreadMarker::new() else {
+    if !crate::platform::app::on_main_thread() {
         return Err(eyre!("desktop startup requires the main thread"));
-    };
+    }
     let notice_preview = matches!(&launch, Launch::PasteNoticePreview);
     let (listener, hud_preview, preview) = match launch {
         Launch::App(listener) => (Some(listener), false, None),
@@ -129,7 +129,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
     shutdown.store(false, Ordering::Relaxed);
     // Observing first means a source change during startup still rebuilds
     // the snapshot.
-    crate::platform::keyboard::observe_layout_changes(mtm);
+    crate::platform::keyboard::observe_layout_changes();
     crate::platform::keyboard::initialize_layout()?;
     if listener.is_some() {
         // Lid changes re-resolve the microphone; previews never observe it.
@@ -415,6 +415,21 @@ pub(crate) fn set_app_menus(cx: &mut App) {
     ]);
 }
 
+/// A shortcut with the platform's command modifier: Command on macOS,
+/// Control elsewhere.
+#[cfg(target_os = "macos")]
+macro_rules! primary {
+    ($key:literal) => {
+        concat!("cmd-", $key)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! primary {
+    ($key:literal) => {
+        concat!("ctrl-", $key)
+    };
+}
+
 fn install_menus(cx: &mut App, ui: &Rc<Ui>) {
     use crate::app_window::{
         CloseWindow, HideApplication, MinimizeWindow, QuitApplication, ShowAbout, ShowHistory,
@@ -422,22 +437,27 @@ fn install_menus(cx: &mut App, ui: &Rc<Ui>) {
         ShowStatistics, ToggleFullscreen,
     };
     cx.bind_keys([
-        KeyBinding::new("cmd-w", CloseWindow, None),
-        KeyBinding::new("cmd-q", QuitApplication, None),
+        KeyBinding::new(primary!("w"), CloseWindow, None),
+        KeyBinding::new(primary!("q"), QuitApplication, None),
+        KeyBinding::new(primary!(","), ShowSettings, None),
+        // Numbered shortcuts follow the sidebar order.
+        KeyBinding::new(primary!("1"), ShowSettings, None),
+        KeyBinding::new(primary!("2"), ShowMicrophone, None),
+        KeyBinding::new(primary!("3"), ShowProviders, None),
+        KeyBinding::new(primary!("4"), ShowModels, None),
+        KeyBinding::new(primary!("5"), ShowPostProcessing, None),
+        KeyBinding::new(primary!("6"), ShowHud, None),
+        KeyBinding::new(primary!("7"), ShowHistory, None),
+        KeyBinding::new(primary!("8"), ShowStatistics, None),
+    ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
         KeyBinding::new("cmd-h", HideApplication, None),
         KeyBinding::new("cmd-m", MinimizeWindow, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
-        KeyBinding::new("cmd-,", ShowSettings, None),
-        // Numbered shortcuts follow the sidebar order.
-        KeyBinding::new("cmd-1", ShowSettings, None),
-        KeyBinding::new("cmd-2", ShowMicrophone, None),
-        KeyBinding::new("cmd-3", ShowProviders, None),
-        KeyBinding::new("cmd-4", ShowModels, None),
-        KeyBinding::new("cmd-5", ShowPostProcessing, None),
-        KeyBinding::new("cmd-6", ShowHud, None),
-        KeyBinding::new("cmd-7", ShowHistory, None),
-        KeyBinding::new("cmd-8", ShowStatistics, None),
     ]);
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([KeyBinding::new("f11", ToggleFullscreen, None)]);
     cx.bind_keys(crate::text_input::key_bindings());
     let settings_ui = ui.clone();
     cx.on_action(move |_: &ShowSettings, cx| {

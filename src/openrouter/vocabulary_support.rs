@@ -196,7 +196,6 @@ impl Drop for RunningGuard {
 }
 
 pub fn schedule(force: bool) {
-    #[cfg(target_os = "macos")]
     if crate::SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -333,7 +332,6 @@ pub fn validate(config: &Config, force: bool) -> Vec<(String, String)> {
     // Keychain prompt at launch after every update.
     let mut key: Option<Option<String>> = None;
     for model in &models {
-        #[cfg(target_os = "macos")]
         if crate::SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }

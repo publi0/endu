@@ -336,13 +336,10 @@ pub(super) fn write_preferences_export_to(
     bytes: &[u8],
 ) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(temporary)
-        .map_err(|_| t("Could not create the preferences export.").to_owned())?;
+    let mut file =
+        crate::platform::fs::owner_only(std::fs::OpenOptions::new().write(true).create_new(true))
+            .open(temporary)
+            .map_err(|_| t("Could not create the preferences export.").to_owned())?;
     let result = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.write_all(b"\n")?;

@@ -20,6 +20,33 @@ pub fn set_dock_icon_visible(visible: bool) {
     }
 }
 
+pub fn on_main_thread() -> bool {
+    MainThreadMarker::new().is_some()
+}
+
+/// Whether the user asked the system to reduce motion.
+pub fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// A small string preference in the app's user defaults.
+pub fn preference(key: &str) -> Option<String> {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str(key))
+        .map(|value| value.to_string())
+}
+
+pub fn set_preference(key: &str, value: &str) {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    let value = NSString::from_str(value);
+    // SAFETY: both arguments are live NSStrings; NSUserDefaults copies them.
+    unsafe {
+        NSUserDefaults::standardUserDefaults()
+            .setObject_forKey(Some(&value), &NSString::from_str(key))
+    };
+}
+
 pub fn hide_application() {
     let Some(marker) = MainThreadMarker::new() else {
         tracing::warn!("cannot hide Endu outside the main thread");
@@ -35,4 +62,19 @@ pub fn show_about_panel() {
         return;
     };
     NSApplication::sharedApplication(marker).orderFrontStandardAboutPanel(None);
+}
+
+/// Raises the calling thread to user-initiated QoS, for work the user waits
+/// on (transcription).
+pub fn prioritize_current_thread() {
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    // SAFETY: configures only the calling thread through the public macOS
+    // pthread QoS API; relative priority zero is valid for this class.
+    let status = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) };
+    if status != 0 {
+        tracing::warn!(status, "could not raise dictation transcription QoS");
+    }
 }

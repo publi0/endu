@@ -281,20 +281,11 @@ fn open_new(
 }
 
 fn saved_window_bounds() -> Option<Bounds<gpui::Pixels>> {
-    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
-    let value = defaults.stringForKey(&objc2_foundation::NSString::from_str(WINDOW_FRAME_KEY))?;
-    parse_window_frame(&value.to_string())
+    parse_window_frame(&crate::platform::app::preference(WINDOW_FRAME_KEY)?)
 }
 
 fn save_window_bounds(bounds: Bounds<gpui::Pixels>) {
-    let value = objc2_foundation::NSString::from_str(&format_window_frame(bounds));
-    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
-    unsafe {
-        defaults.setObject_forKey(
-            Some(&value),
-            &objc2_foundation::NSString::from_str(WINDOW_FRAME_KEY),
-        )
-    };
+    crate::platform::app::set_preference(WINDOW_FRAME_KEY, &format_window_frame(bounds));
 }
 
 fn format_window_frame(bounds: Bounds<gpui::Pixels>) -> String {

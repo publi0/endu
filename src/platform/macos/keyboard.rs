@@ -193,7 +193,7 @@ pub fn refresh_layout(_mtm: objc2::MainThreadMarker) -> Result<bool> {
 /// leaves Command-V on a stale key. Call it before [`initialize_layout`] so a
 /// switch during startup still rebuilds. The observer delivers immediately,
 /// including while Endu is in the background, and never polls.
-pub fn observe_layout_changes(_mtm: objc2::MainThreadMarker) {
+pub fn observe_layout_changes() {
     static OBSERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if OBSERVING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         return;

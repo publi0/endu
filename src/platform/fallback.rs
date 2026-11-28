@@ -4,7 +4,34 @@
 //! port replaces this file with a real module; nothing here ships.
 
 pub mod app {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    pub fn on_main_thread() -> bool {
+        true
+    }
+
+    pub fn reduce_motion() -> bool {
+        false
+    }
+
+    // Kept for the session only until the port persists them.
+    static PREFERENCES: LazyLock<Mutex<HashMap<String, String>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub fn preference(key: &str) -> Option<String> {
+        PREFERENCES.lock().ok()?.get(key).cloned()
+    }
+
+    pub fn set_preference(key: &str, value: &str) {
+        if let Ok(mut preferences) = PREFERENCES.lock() {
+            preferences.insert(key.to_owned(), value.to_owned());
+        }
+    }
+
     pub fn set_dock_icon_visible(_visible: bool) {}
+
+    pub fn prioritize_current_thread() {}
 
     pub fn hide_application() {}
 
@@ -26,6 +53,12 @@ pub mod keyboard {
     pub fn key_code_for(character: char) -> Result<u16> {
         bail!("no keyboard layout support for {character:?} on this platform yet")
     }
+
+    pub fn initialize_layout() -> Result<()> {
+        Ok(())
+    }
+
+    pub fn observe_layout_changes() {}
 }
 
 pub mod permissions {
@@ -255,5 +288,162 @@ pub mod event_tap {
                 sequence: event.sequence,
             }
         }
+    }
+}
+
+pub mod credentials {
+    use color_eyre::Result;
+    use color_eyre::eyre::bail;
+
+    /// Outcome of reading one secret. Only `Found` ever involved decrypting it.
+    pub enum SecretRead {
+        Found(String),
+        Missing,
+        Unavailable,
+    }
+
+    // Until the port adds a credential store, keys come only from the
+    // provider's API key environment variable.
+    pub fn read_secret(_account: &str) -> SecretRead {
+        SecretRead::Missing
+    }
+
+    pub fn item_exists(_account: &str) -> bool {
+        false
+    }
+
+    pub fn store_secret(_account: &str, _secret: &str) -> Result<()> {
+        bail!(
+            "No credential store on this platform yet; use the provider's API key environment variable."
+        )
+    }
+
+    pub fn delete_secret(_account: &str) -> Result<()> {
+        bail!("No credential store on this platform yet.")
+    }
+}
+
+pub mod dictation_hud {
+    use std::sync::Arc;
+
+    use crate::dictation_indicator::DictationIndicatorEvent;
+
+    /// The floating dictation HUD; not drawn until the port adds one.
+    pub struct DictationIndicatorUi;
+
+    impl DictationIndicatorUi {
+        pub fn new(_on_cancel_processing: Arc<dyn Fn() + Send + Sync>) -> Self {
+            Self
+        }
+
+        pub fn handle(&mut self, _event: DictationIndicatorEvent, _cx: &mut gpui::App) {}
+
+        pub fn follow_pointer(&mut self, _cx: &mut gpui::App) {}
+
+        pub fn is_at_rest(&self) -> bool {
+            true
+        }
+    }
+}
+
+pub mod hud_screen {
+    use crate::hud_settings::MonitorChoice;
+
+    pub fn monitors() -> Vec<MonitorChoice> {
+        Vec::new()
+    }
+}
+
+pub mod login_item {
+    use color_eyre::eyre::{Result, bail};
+
+    use crate::login_item::LoginItemStatus;
+
+    pub fn status() -> Result<LoginItemStatus> {
+        bail!("Launch at Login is not available on this platform yet")
+    }
+
+    pub fn set_enabled(_enabled: bool) -> Result<LoginItemStatus> {
+        status()
+    }
+
+    pub fn open_settings() {}
+}
+
+pub mod paste_notice {
+    /// The "ready to paste" notice beside the pointer.
+    pub struct PasteNotice;
+
+    impl PasteNotice {
+        pub fn new() -> Result<Self, &'static str> {
+            Err("the paste notice is not available on this platform yet")
+        }
+
+        pub fn show(&mut self, _copied_to_clipboard: bool) {}
+
+        pub fn hide(&mut self) {}
+
+        pub fn is_at_rest(&self) -> bool {
+            true
+        }
+
+        pub fn maintain(&mut self) {}
+    }
+}
+
+pub mod permission_guide {
+    pub(crate) fn show_input_monitoring() {}
+
+    pub(crate) fn show_accessibility() {}
+}
+
+pub mod status_item {
+    use std::sync::mpsc::Receiver;
+
+    use color_eyre::eyre::{Result, bail};
+
+    use crate::dictation_indicator::DictationIndicatorEvent;
+    use crate::status_item::StatusItemAction;
+
+    pub fn install() -> Result<Receiver<StatusItemAction>> {
+        bail!("the menu bar item is not available on this platform yet")
+    }
+
+    pub fn set_stores(
+        _history: Option<crate::history::History>,
+        _recovery: Option<crate::recording_recovery::RecordingRecovery>,
+    ) {
+    }
+
+    pub fn installed() -> bool {
+        false
+    }
+
+    pub fn handle_indicator(_event: DictationIndicatorEvent) {}
+
+    pub fn animate() {}
+
+    pub fn is_animating() -> bool {
+        false
+    }
+
+    pub fn set_ready_to_paste(_ready: bool) {}
+
+    pub fn set_pending_update(_version: Option<String>) {}
+}
+
+pub mod update_check {
+    use std::path::{Path, PathBuf};
+
+    pub fn bundle_path() -> Option<PathBuf> {
+        None
+    }
+
+    pub fn pending_update() -> Option<String> {
+        None
+    }
+
+    pub fn relaunch_and_quit(_bundle: &Path) -> bool {
+        false
     }
 }

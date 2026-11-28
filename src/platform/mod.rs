@@ -19,14 +19,16 @@ pub mod time;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    app, appearance, audio, clamshell, dictation_hud, event_tap, foreground, input_state, keyboard,
-    paste, permissions, recording_environment,
+    app, appearance, audio, clamshell, credentials, dictation_hud, event_tap, foreground,
+    hud_screen, input_state, keyboard, login_item, overlay_visibility, paste, paste_notice,
+    permission_guide, permissions, recording_environment, status_item, update_check,
 };
 
 #[cfg(not(target_os = "macos"))]
 mod fallback;
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{
-    app, appearance, audio, clamshell, event_tap, foreground, input_state, keyboard, paste,
-    permissions, recording_environment,
+    app, appearance, audio, clamshell, credentials, dictation_hud, event_tap, foreground,
+    hud_screen, input_state, keyboard, login_item, paste, paste_notice, permission_guide,
+    permissions, recording_environment, status_item, update_check,
 };

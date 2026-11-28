@@ -1,77 +1,53 @@
 #[macro_use]
 mod i18n;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_paths;
 mod app_settings;
-#[cfg(target_os = "macos")]
 mod app_window;
 mod appearance;
 mod audio;
 mod clamshell;
 mod context;
-#[cfg(target_os = "macos")]
 mod desktop;
-#[cfg(target_os = "macos")]
 mod desktop_ui;
 mod dictation;
 mod dictation_audio;
 mod dictation_indicator;
 mod doorbell;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod events;
 mod feedback;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod history;
-#[cfg(target_os = "macos")]
-mod hud_screen;
 mod hud_settings;
-#[cfg(target_os = "macos")]
 mod hud_settings_view;
 mod instance;
 mod interaction_settings;
 mod listener;
-#[cfg(target_os = "macos")]
 mod login_item;
 mod microphone;
-#[cfg(target_os = "macos")]
 mod microphone_priority_view;
-#[cfg(target_os = "macos")]
 mod model_options_view;
-#[cfg(target_os = "macos")]
 mod nav_icons;
 mod onboarding;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod openrouter;
-#[cfg(target_os = "macos")]
-mod overlay_visibility;
 mod paste;
-#[cfg(target_os = "macos")]
-mod paste_notice;
-#[cfg(target_os = "macos")]
-mod permission_guide;
 mod pipeline;
 mod platform;
-mod post_processing;
+// Native interface pieces keep their crate-root paths.
 #[cfg(target_os = "macos")]
+use platform::overlay_visibility;
+use platform::{hud_screen, paste_notice, permission_guide, update_check};
+mod post_processing;
 mod post_processing_view;
 mod preferences_transfer;
 mod providers;
-#[cfg(target_os = "macos")]
 mod providers_view;
 mod recording_environment;
 mod recording_recovery;
-#[cfg(target_os = "macos")]
 mod sound_settings_view;
 mod start_cue;
-#[cfg(target_os = "macos")]
 mod status_item;
 mod suppression;
-#[cfg(target_os = "macos")]
 mod text_input;
-#[cfg(target_os = "macos")]
-mod update_check;
 mod vocabulary;
-#[cfg(target_os = "macos")]
 mod vocabulary_view;
 mod volume_fade;
 
@@ -81,10 +57,8 @@ use color_eyre::Result;
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
-#[cfg(target_os = "macos")]
 use clap::{Parser, Subcommand, ValueEnum};
 
-#[cfg(target_os = "macos")]
 #[derive(Parser)]
 #[command(version, about = "Voice dictation with native speech providers")]
 struct Cli {
@@ -92,7 +66,6 @@ struct Cli {
     command: Option<Command>,
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Subcommand)]
 enum Command {
     /// Verify vocabulary parameter support using a short built-in sample.
@@ -141,7 +114,6 @@ enum Command {
     },
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, ValueEnum)]
 enum AppPreviewTarget {
     DictationHud,
@@ -157,7 +129,6 @@ enum AppPreviewTarget {
     Statistics,
 }
 
-#[cfg(target_os = "macos")]
 fn main() -> Result<()> {
     color_eyre::install()?;
     let log_dir = app_paths::init_process_logging(&SHUTDOWN)?;
@@ -256,13 +227,7 @@ fn main() -> Result<()> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn main() -> Result<()> {
-    let _ = &SHUTDOWN;
-    color_eyre::eyre::bail!("Endu runs on macOS only")
-}
-
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::{Cli, Command};
     use clap::Parser;
