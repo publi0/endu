@@ -278,12 +278,14 @@ fn foreground_pid() -> Option<i32> {
         .current_process_id()
 }
 
-/// Waits for Shift, Alt and Windows to come up, and checks `pid` is still
-/// in front. A held Ctrl is harmless and left alone.
-fn ready_to_post(pid: i32) -> Result<()> {
+/// Waits for Shift, Alt and Windows to come up, and Ctrl unless
+/// `control_ok` (the paste chord holds Ctrl anyway), then checks `pid` is
+/// still in front.
+fn ready_to_post(pid: i32, control_ok: bool) -> Result<()> {
     let started = Instant::now();
     while [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
         .into_iter()
+        .chain((!control_ok).then_some(VK_CONTROL))
         .any(key_held)
     {
         if started.elapsed() >= MODIFIER_RELEASE_DEADLINE {
@@ -375,7 +377,7 @@ fn send(inputs: &[INPUT]) -> Result<()> {
 
 /// Ctrl+V into the foreground process, which must still be `pid`.
 pub fn post_paste(pid: i32) -> Result<()> {
-    ready_to_post(pid)?;
+    ready_to_post(pid, true)?;
     let v = keyboard::virtual_key_for('v').unwrap_or(u16::from(b'V'));
     send(&control_chord(
         v,
@@ -384,8 +386,9 @@ pub fn post_paste(pid: i32) -> Result<()> {
     ))
 }
 
+/// Return alone: a held Ctrl would make it Ctrl+Enter, "send" in many apps.
 pub fn post_return(pid: i32) -> Result<()> {
-    ready_to_post(pid)?;
+    ready_to_post(pid, false)?;
     let scan = foreground_scan_code(VK_RETURN);
     send(&[
         key_input(VK_RETURN, scan, KEYBD_EVENT_FLAGS(0)),
@@ -395,7 +398,7 @@ pub fn post_return(pid: i32) -> Result<()> {
 
 /// Types `text` as Unicode key events; line breaks are Return presses.
 pub fn type_text(text: &str, pid: i32) -> Result<()> {
-    ready_to_post(pid)?;
+    ready_to_post(pid, false)?;
     let return_scan = foreground_scan_code(VK_RETURN);
     let mut inputs = Vec::with_capacity(text.len() * 2);
     for line in text.split_inclusive('\n') {

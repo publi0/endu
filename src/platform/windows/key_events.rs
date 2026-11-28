@@ -25,6 +25,9 @@ pub(crate) struct KeyState {
     pub(crate) modifiers: Vec<u16>,
     /// Other keys held, as virtual keys; a second key-down is a repeat.
     keys: Vec<u16>,
+    /// Held keys whose press Endu withheld, so Windows' own key state never
+    /// saw them go down.
+    pub(crate) withheld: Vec<u16>,
     /// Alt or Windows went down in a way only Endu saw, so its lone release
     /// must not reach the system as a tap.
     pub(crate) mask_release: bool,
@@ -75,6 +78,30 @@ pub(crate) fn translate(state: &mut KeyState, key: NativeKey) -> Option<(InputEv
     ))
 }
 
+/// Forgets keys Windows says are up, other than `current`: their releases
+/// happened where the hook is not called (the lock screen, a UAC prompt,
+/// an elevated window). Withheld keys are kept, since Windows never saw
+/// them down. Returns the new flags when a modifier was forgotten.
+pub(crate) fn forget_released(
+    state: &mut KeyState,
+    current: u16,
+    is_down: impl Fn(u16) -> bool,
+) -> Option<u64> {
+    let modifiers = state.modifiers.len();
+    state.modifiers.retain(|vk| *vk == current || is_down(*vk));
+    let withheld = &state.withheld;
+    state
+        .keys
+        .retain(|vk| *vk == current || is_down(*vk) || withheld.contains(vk));
+    if state.modifiers.len() == modifiers {
+        return None;
+    }
+    // Releases were lost, so withheld presses may be stale too.
+    state.withheld.retain(|vk| *vk == current);
+    state.keys.retain(|vk| *vk == current || is_down(*vk));
+    Some(flags(state))
+}
+
 fn flags(state: &KeyState) -> u64 {
     keymap::flags_from(|vk| state.modifiers.contains(&vk))
 }
@@ -108,6 +135,15 @@ pub(crate) fn settle(
     if !modifier && key.down && verdict == Verdict::Pass {
         // The app sees a real chord now.
         state.mask_release = false;
+    }
+    if !modifier {
+        if key.down && verdict == Verdict::Withhold {
+            if !state.withheld.contains(&key.vk) {
+                state.withheld.push(key.vk);
+            }
+        } else if !key.down {
+            state.withheld.retain(|vk| *vk != key.vk);
+        }
     }
     if !key.down && is_menu_modifier(key.vk) && state.mask_release {
         if !holds_menu_modifier(state) {
@@ -238,5 +274,34 @@ mod tests {
             settle(&mut state, release, Verdict::Pass, false),
             Action::Pass
         );
+    }
+
+    #[test]
+    fn modifiers_released_out_of_sight_are_forgotten() {
+        let mut state = KeyState::default();
+        translate(&mut state, key(VK_LWIN, true));
+        let v = u16::from(b'V');
+        assert_eq!(forget_released(&mut state, v, |vk| vk == VK_LWIN), None);
+        assert_eq!(forget_released(&mut state, v, |_| false), Some(0));
+        assert!(state.modifiers.is_empty());
+        // The next real press is a press, not a repeat.
+        assert!(translate(&mut state, key(VK_LWIN, true)).is_some());
+    }
+
+    #[test]
+    fn withheld_keys_survive_until_their_release() {
+        let mut state = KeyState::default();
+        let space = key(0x20, true);
+        translate(&mut state, space);
+        settle(&mut state, space, Verdict::Withhold, false);
+        assert_eq!(forget_released(&mut state, 0x41, |_| false), None);
+        assert!(
+            translate(&mut state, space).unwrap().1,
+            "still held: a repeat"
+        );
+        let release = key(0x20, false);
+        translate(&mut state, release);
+        settle(&mut state, release, Verdict::Withhold, false);
+        assert!(state.withheld.is_empty());
     }
 }

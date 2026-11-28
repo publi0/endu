@@ -35,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN,
 };
 
-use super::key_events::{Action, KeyState, NativeKey, settle, translate};
+use super::key_events::{Action, KeyState, NativeKey, forget_released, settle, translate};
 use super::keyboard::SYNTHETIC_EVENT_MARKER;
 use super::keymap::VK_MASK;
 use crate::audio::CaptureInstant;
@@ -149,6 +149,10 @@ struct HookThread {
     mouse: Option<HHOOK>,
     /// `GetTickCount` at the last event either hook saw.
     last_event_tick: u32,
+    /// The hooks were reinstalled and have seen nothing since. An elevated
+    /// window in front keeps them silent; reinstalling again would only
+    /// interrupt the listener every check.
+    silenced: bool,
 }
 
 thread_local! {
@@ -210,6 +214,7 @@ fn run_hooks(hook: InputHook, ready: SyncSender<Result<u32>>) {
             keyboard: Some(keyboard),
             mouse: Some(mouse),
             last_event_tick: tick(),
+            silenced: false,
         });
     });
     // SAFETY: A thread timer on this thread's queue.
@@ -258,7 +263,10 @@ fn check_hooks() {
         let silent_for = info.dwTime.wrapping_sub(thread.last_event_tick);
         // A wrapped difference reads as huge; require the system input to be
         // newer, by a margin, and recent.
-        if silent_for < HOOK_SILENCE.as_millis() as u32 || silent_for > u32::MAX / 2 {
+        if thread.silenced
+            || silent_for < HOOK_SILENCE.as_millis() as u32
+            || silent_for > u32::MAX / 2
+        {
             return None;
         }
         remove_hooks(thread);
@@ -267,7 +275,9 @@ fn check_hooks() {
                 thread.keyboard = Some(keyboard);
                 thread.mouse = Some(mouse);
                 thread.last_event_tick = tick();
+                thread.silenced = true;
                 thread.keys = KeyState::default();
+                super::input_state::set_withheld(&[]);
                 tracing::warn!("Windows removed the input hooks; reinstalled them");
                 Some(true)
             }
@@ -300,6 +310,15 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
     }
     // SAFETY: For HC_ACTION, `lparam` points to the event's KBDLLHOOKSTRUCT.
     let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+    // Endu's own keys count as input Windows saw too (`check_hooks`).
+    HOOKS.with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut()
+            && let Some(thread) = slot.as_mut()
+        {
+            thread.last_event_tick = tick();
+            thread.silenced = false;
+        }
+    });
     if event.dwExtraInfo == SYNTHETIC_EVENT_MARKER {
         // SAFETY: As above.
         return unsafe { CallNextHookEx(None, code, wparam, lparam) };
@@ -319,13 +338,21 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         let Some(thread) = slot.as_mut() else {
             return Action::Pass;
         };
-        thread.last_event_tick = tick();
+        if let Some(flags) = forget_released(&mut thread.keys, key.vk, super::input_state::vk_down)
+        {
+            tracing::info!("forgot modifiers released outside the hook");
+            thread
+                .hook
+                .observe(InputEvent::Flags(flags), capture_at, false);
+        }
         let Some((input, repeat)) = translate(&mut thread.keys, key) else {
             return Action::Pass;
         };
         let verdict = thread.hook.observe(input, capture_at, repeat);
         stop_if_disconnected(thread);
-        settle(&mut thread.keys, key, verdict, modifier_only_menu_binding())
+        let action = settle(&mut thread.keys, key, verdict, modifier_only_menu_binding());
+        super::input_state::set_withheld(&thread.keys.withheld);
+        action
     });
     match action {
         Action::Pass => {
@@ -386,6 +413,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 return;
             };
             thread.last_event_tick = tick();
+            thread.silenced = false;
             match message {
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
                     thread

@@ -17,17 +17,19 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
     NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, GetCursorPos, GetForegroundWindow, GetSystemMetrics, HICON, HMENU, ICONINFO,
-    MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
-    RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_CONTEXTMENU, WM_NULL, WNDCLASSW,
+    DestroyMenu, EVENT_SYSTEM_FOREGROUND, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowThreadProcessId, HICON, HMENU, ICONINFO, MENU_ITEM_FLAGS,
+    MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
+    WM_APP, WM_CONTEXTMENU, WM_NULL, WNDCLASSW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
@@ -183,8 +185,19 @@ fn create_icon(size: usize, bgra: &[u8]) -> Option<HICON> {
     .ok()?;
     // SAFETY: The section holds size × size × 4 bytes.
     unsafe { std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits.cast::<u8>(), size * size * 4) };
-    // SAFETY: A monochrome mask; ignored where the color bitmap has alpha.
-    let mask = unsafe { CreateBitmap(size as i32, size as i32, 1, 1, None) };
+    // A cleared monochrome mask with word-aligned rows; ignored where the
+    // color bitmap has alpha.
+    let mask_bits = vec![0u8; size.div_ceil(16) * 2 * size];
+    // SAFETY: `mask_bits` holds every row of a 1-bit `size` × `size` bitmap.
+    let mask = unsafe {
+        CreateBitmap(
+            size as i32,
+            size as i32,
+            1,
+            1,
+            Some(mask_bits.as_ptr().cast()),
+        )
+    };
     let info = ICONINFO {
         fIcon: BOOL::from(true),
         xHotspot: 0,
@@ -415,8 +428,11 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     let size = icon_size();
     tray.icon = create_icon(size, &glyph::render(size, true, Badge::None))
         .ok_or_else(|| eyre!("could not draw the tray icon"))?;
+    watch_foreground();
+    // Started at sign-in, the taskbar may not exist yet; the icon is added
+    // again when Explorer announces it.
     if !add_icon(&tray) {
-        return Err(eyre!("Windows refused the tray icon"));
+        tracing::warn!("the taskbar refused the tray icon; waiting for it to start");
     }
     refresh_icon(&mut tray);
     TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
@@ -682,11 +698,82 @@ fn build_menu(builder: &mut MenuBuilder) -> Option<HMENU> {
     Some(menu)
 }
 
+/// The last window in front that was neither Endu nor the taskbar: clicking
+/// the tray icon puts the taskbar in front, so this is the app the user was
+/// in, which gets the focus back before a menu action runs.
+static LAST_APP_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn is_shell_or_endu(window: HWND) -> bool {
+    let mut pid = 0;
+    // SAFETY: Reads the owning process.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    if pid == std::process::id() {
+        return true;
+    }
+    let mut class = [0u16; 64];
+    // SAFETY: `class` holds 64 UTF-16 units.
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+    matches!(
+        class.as_str(),
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "Progman"
+            | "WorkerW"
+    )
+}
+
+unsafe extern "system" fn foreground_changed(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    window: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if !window.is_invalid() && !is_shell_or_endu(window) {
+        LAST_APP_WINDOW.store(window.0 as isize, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Follows the foreground window from the UI thread, whose loop delivers
+/// out-of-context WinEvents.
+fn watch_foreground() {
+    // SAFETY: Reads the current foreground window.
+    let current = unsafe { GetForegroundWindow() };
+    if !current.is_invalid() && !is_shell_or_endu(current) {
+        LAST_APP_WINDOW.store(current.0 as isize, std::sync::atomic::Ordering::Relaxed);
+    }
+    // SAFETY: An out-of-context hook kept for the rest of the process.
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if hook.is_invalid() {
+        tracing::warn!("could not follow the foreground window for the tray menu");
+    }
+}
+
 fn show_menu(window: HWND) {
-    // The app in front gets the focus back before an action runs, so Paste
-    // Last captures it rather than Endu's hidden window.
+    // The app the user was in gets the focus back before an action runs, so
+    // Paste Last captures it rather than the taskbar or Endu.
     // SAFETY: Reads the foreground window.
-    let previous = unsafe { GetForegroundWindow() };
+    let front = unsafe { GetForegroundWindow() };
+    let previous = if !front.is_invalid() && !is_shell_or_endu(front) {
+        front
+    } else {
+        HWND(LAST_APP_WINDOW.load(std::sync::atomic::Ordering::Relaxed) as *mut _)
+    };
     let mut builder = MenuBuilder {
         actions: Vec::new(),
     };

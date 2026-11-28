@@ -28,6 +28,8 @@ struct Hud {
     notice: Option<(NoticeKey, Vec<u8>)>,
     position: (i32, i32),
     size: (usize, usize),
+    /// When the overlay was last placed; monitors are not re-read every frame.
+    placed_at: Option<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -85,6 +87,7 @@ impl Hud {
             notice: None,
             position: (0, 0),
             size: (0, 0),
+            placed_at: None,
         })
     }
 
@@ -124,6 +127,7 @@ impl Hud {
         );
         self.position = (left, top);
         self.size = (width.max(1) as usize, height.max(1) as usize);
+        self.placed_at = Some(Instant::now());
     }
 
     fn maintain(&mut self) {
@@ -131,7 +135,14 @@ impl Hud {
             self.overlay.hide();
             return;
         }
-        self.place();
+        // Follow the pointer, the active window or a settings change twice a
+        // second rather than on every frame.
+        if self
+            .placed_at
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(500))
+        {
+            self.place();
+        }
         let (frame, keep_rendering) = self.model.step_frame(Instant::now());
         let (width, height) = self.size;
         let notice = self.notice_mask(width, height);

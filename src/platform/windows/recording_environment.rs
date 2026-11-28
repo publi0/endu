@@ -132,9 +132,16 @@ impl VolumeDevice for OutputVolume {
     }
 }
 
-/// Media sessions Endu paused, by the app that owns each.
-#[derive(Debug, Default)]
-pub struct PausedMedia(Vec<String>);
+/// The media sessions Endu paused. A browser has one session per tab, so
+/// they are kept themselves, never looked up again by app.
+#[derive(Default)]
+pub struct PausedMedia(Vec<windows::Media::Control::GlobalSystemMediaTransportControlsSession>);
+
+impl std::fmt::Debug for PausedMedia {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "PausedMedia({} sessions)", self.0.len())
+    }
+}
 
 impl PausedMedia {
     pub fn is_empty(&self) -> bool {
@@ -161,23 +168,27 @@ mod sessions {
         Ok(manager.GetSessions()?.into_iter().collect())
     }
 
-    pub(super) fn is_playing(session: &GlobalSystemMediaTransportControlsSession) -> bool {
+    pub(super) fn status(
+        session: &GlobalSystemMediaTransportControlsSession,
+    ) -> Option<GlobalSystemMediaTransportControlsSessionPlaybackStatus> {
         session
             .GetPlaybackInfo()
             .and_then(|info| info.PlaybackStatus())
-            .is_ok_and(|status| {
-                status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
-            })
+            .ok()
     }
 
-    pub(super) fn owner(session: &GlobalSystemMediaTransportControlsSession) -> Option<String> {
-        session.SourceAppUserModelId().ok().map(|id| id.to_string())
+    pub(super) fn is_playing(session: &GlobalSystemMediaTransportControlsSession) -> bool {
+        status(session) == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+    }
+
+    pub(super) fn is_paused(session: &GlobalSystemMediaTransportControlsSession) -> bool {
+        status(session) == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused)
     }
 }
 
-/// Pauses every session that is playing and remembers which apps they
-/// belong to. Sessions that were already paused stay out of the list, so
-/// resuming never starts something the user had stopped.
+/// Pauses every session that is playing and keeps those sessions. Sessions
+/// that were already paused stay out, so resuming never starts something
+/// the user had stopped.
 pub fn pause_media() -> PausedMedia {
     let sessions = match sessions::all() {
         Ok(sessions) => sessions,
@@ -187,33 +198,29 @@ pub fn pause_media() -> PausedMedia {
         }
     };
     let paused = sessions
-        .iter()
-        .filter(|session| sessions::is_playing(session))
+        .into_iter()
+        .filter(sessions::is_playing)
         .filter(|session| {
             session
                 .TryPauseAsync()
                 .and_then(|operation| operation.join())
                 .unwrap_or(false)
         })
-        .filter_map(sessions::owner)
         .collect();
     PausedMedia(paused)
 }
 
+/// Plays again the sessions Endu paused that are still paused: one the user
+/// stopped or started meanwhile is left as it is.
 pub fn resume_media(paused: &PausedMedia) {
-    if paused.is_empty() {
-        return;
-    }
-    let Ok(sessions) = sessions::all() else {
-        return;
-    };
-    for session in sessions {
-        if sessions::owner(&session).is_some_and(|owner| paused.0.contains(&owner))
-            && !sessions::is_playing(&session)
-        {
-            let _ = session
-                .TryPlayAsync()
-                .and_then(|operation| operation.join());
-        }
+    util::ensure_com();
+    for session in paused
+        .0
+        .iter()
+        .filter(|session| sessions::is_paused(session))
+    {
+        let _ = session
+            .TryPlayAsync()
+            .and_then(|operation| operation.join());
     }
 }
