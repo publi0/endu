@@ -146,3 +146,51 @@ pub mod foreground {
         }
     }
 }
+
+pub mod audio {
+    use crate::audio::InputTransport;
+
+    /// A monotonic clock for capture boundaries. A port must use the clock
+    /// its audio callbacks and input events report, or boundaries drift.
+    pub fn clock_nanos() -> u64 {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let elapsed = ORIGIN.get_or_init(std::time::Instant::now).elapsed();
+        u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    pub fn watch_hardware_changes() -> bool {
+        false
+    }
+
+    pub fn input_transport(_device: &cpal::Device) -> InputTransport {
+        InputTransport::Other
+    }
+}
+
+pub mod paste {
+    use color_eyre::eyre::{Result, bail};
+
+    use crate::paste::{PasteOptions, PasteOutcome};
+    use crate::suppression::InputActivity;
+
+    /// Delivers transcripts into the foreground application.
+    pub struct Paster;
+
+    impl Paster {
+        pub fn new(_activity: InputActivity) -> Self {
+            Self
+        }
+
+        pub fn prepare(&mut self) {}
+
+        pub fn paste(
+            &mut self,
+            _text: &str,
+            _target: &crate::context::ContextSnapshot,
+            _options: PasteOptions,
+            _commit: impl Fn() -> bool,
+        ) -> Result<PasteOutcome> {
+            bail!("pasting is not available on this platform yet")
+        }
+    }
+}

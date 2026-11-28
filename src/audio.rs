@@ -1,6 +1,4 @@
 use std::ops::Add;
-#[cfg(target_os = "macos")]
-use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
@@ -15,9 +13,8 @@ use cpal::{Device, SampleFormat, SizedSample, Stream, StreamConfig};
 
 mod overloads;
 
-#[cfg(target_os = "macos")]
-/// Preferred inputs, tried in order before the macOS default when no microphone
-/// is selected in Settings.
+/// Preferred inputs, tried in order before the system default when no
+/// microphone is selected in Settings.
 const AUTOMATIC_INPUT_DEVICE_PREFERENCES: &[&str] =
     &["Universal Audio Thunderbolt", "Studio Display Microphone"];
 
@@ -35,20 +32,9 @@ impl CaptureInstant {
         self.0
     }
 
-    #[cfg(target_os = "macos")]
+    /// Now, on the clock the platform's audio callbacks and input events use.
     pub fn now() -> Self {
-        unsafe extern "C" {
-            fn mach_absolute_time() -> u64;
-        }
-        Self::from_mach_ticks(unsafe { mach_absolute_time() })
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn from_mach_ticks(ticks: u64) -> Self {
-        let Some((numerator, denominator)) = mach_timebase() else {
-            return Self::ZERO;
-        };
-        Self(scale_mach_ticks(ticks, numerator, denominator))
+        Self(crate::platform::audio::clock_nanos())
     }
 
     pub fn from_stream(instant: cpal::StreamInstant) -> Self {
@@ -76,32 +62,6 @@ impl CaptureInstant {
     pub fn duration_since(self, earlier: Self) -> Duration {
         self.saturating_duration_since(earlier)
     }
-}
-
-#[cfg(target_os = "macos")]
-fn scale_mach_ticks(ticks: u64, numerator: u32, denominator: u32) -> u64 {
-    let nanos = u128::from(ticks) * u128::from(numerator) / u128::from(denominator);
-    u64::try_from(nanos).unwrap_or(u64::MAX)
-}
-
-#[cfg(target_os = "macos")]
-fn mach_timebase() -> Option<(u32, u32)> {
-    #[repr(C)]
-    struct MachTimebaseInfo {
-        numer: u32,
-        denom: u32,
-    }
-
-    unsafe extern "C" {
-        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
-    }
-
-    static TIMEBASE: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    *TIMEBASE.get_or_init(|| {
-        let mut info = MachTimebaseInfo { numer: 0, denom: 0 };
-        let status = unsafe { mach_timebase_info(&mut info) };
-        (status == 0 && info.denom != 0).then_some((info.numer, info.denom))
-    })
 }
 
 impl Add<Duration> for CaptureInstant {
@@ -217,82 +177,22 @@ const STREAM_PROVEN_UPTIME: Duration = STREAM_STALL_TIMEOUT.saturating_mul(2);
 const ROUTING_PROBE_FALLBACK_INTERVAL: Duration = Duration::from_secs(60);
 const ROUTING_PROBE_INTERVAL: Duration = Duration::from_secs(3);
 
-#[cfg(target_os = "macos")]
 static HARDWARE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(target_os = "macos")]
-static HARDWARE_WATCHING: OnceLock<bool> = OnceLock::new();
 
-#[cfg(target_os = "macos")]
+/// Advances when the platform reports added, removed or re-defaulted inputs.
 fn hardware_generation() -> u64 {
     HARDWARE_GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn hardware_generation() -> u64 {
-    0
+/// Called by the platform when the input hardware changes.
+pub(crate) fn hardware_changed() {
+    HARDWARE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
-#[cfg(target_os = "macos")]
+/// Starts hardware-change notifications once; `false` when unavailable, so
+/// the owner probes routing on a timer instead.
 fn watch_hardware_changes() -> bool {
-    if cfg!(test) {
-        return false;
-    }
-    *HARDWARE_WATCHING.get_or_init(|| {
-        use objc2_core_audio::{
-            AudioObjectAddPropertyListener, AudioObjectID, AudioObjectPropertyAddress,
-            kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices,
-            kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-            kAudioObjectSystemObject,
-        };
-        use std::ffi::c_void;
-        use std::ptr::NonNull;
-
-        unsafe extern "C-unwind" fn on_hardware_change(
-            _object_id: AudioObjectID,
-            _num_addresses: u32,
-            _addresses: NonNull<AudioObjectPropertyAddress>,
-            _client_data: *mut c_void,
-        ) -> i32 {
-            HARDWARE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            0
-        }
-
-        let mut ok = true;
-        for selector in [
-            kAudioHardwarePropertyDevices,
-            kAudioHardwarePropertyDefaultInputDevice,
-        ] {
-            let mut address = AudioObjectPropertyAddress {
-                mSelector: selector,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain,
-            };
-            // SAFETY: Process-lifetime CoreAudio property listener whose
-            // callback only increments an atomic counter.
-            let status = unsafe {
-                AudioObjectAddPropertyListener(
-                    kAudioObjectSystemObject as AudioObjectID,
-                    NonNull::from(&mut address),
-                    Some(on_hardware_change),
-                    std::ptr::null_mut(),
-                )
-            };
-            if status != 0 {
-                tracing::warn!(
-                    status,
-                    selector,
-                    "could not register CoreAudio device listener"
-                );
-                ok = false;
-            }
-        }
-        ok
-    })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn watch_hardware_changes() -> bool {
-    false
+    !cfg!(test) && crate::platform::audio::watch_hardware_changes()
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1393,7 +1293,10 @@ fn automatic_devices(preferences: &[DevicePreference]) -> Result<Vec<Device>> {
                     devices.len() - 1
                 })
         });
-    let transports = devices.iter().map(input_transport).collect::<Vec<_>>();
+    let transports = devices
+        .iter()
+        .map(crate::platform::audio::input_transport)
+        .collect::<Vec<_>>();
     let identities = devices.iter().map(device_identity).collect::<Vec<_>>();
     let lid_closed = crate::clamshell::closed();
     Ok(
@@ -1450,14 +1353,14 @@ fn selected_off_with_lid_closed(name: &str) -> bool {
         .map(|mut devices| {
             devices.any(|device| {
                 device_name(&device).as_deref() == Some(name)
-                    && input_transport(&device) == InputTransport::BuiltIn
+                    && crate::platform::audio::input_transport(&device) == InputTransport::BuiltIn
             })
         })
         .unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum InputTransport {
+pub(crate) enum InputTransport {
     /// The internal microphone, switched off while a MacBook's lid is
     /// closed. A built-in headphone-jack input is `Other`.
     BuiltIn,
@@ -1484,100 +1387,6 @@ fn automatic_input_index(default: usize, transports: &[InputTransport], lid_clos
             .or_else(|| first(InputTransport::Virtual))
             .unwrap_or(default),
         _ => default,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn input_transport(device: &Device) -> InputTransport {
-    use std::ffi::c_void;
-    use std::ptr::NonNull;
-
-    use objc2_core_audio::{
-        AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-        AudioObjectPropertySelector, kAudioDevicePropertyTransportType,
-        kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeBluetooth,
-        kAudioDeviceTransportTypeBluetoothLE, kAudioDeviceTransportTypeBuiltIn,
-        kAudioDeviceTransportTypeVirtual, kAudioHardwarePropertyTranslateUIDToDevice,
-        kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
-    };
-    use objc2_core_foundation::CFString;
-
-    /// `kAudioDevicePropertyDataSource` and `kAudioObjectPropertyScopeInput`.
-    const DATA_SOURCE_SELECTOR: u32 = u32::from_be_bytes(*b"ssrc");
-    const INPUT_SCOPE: u32 = u32::from_be_bytes(*b"inpt");
-
-    fn read_u32(
-        object: AudioObjectID,
-        selector: AudioObjectPropertySelector,
-        scope: u32,
-        qualifier: Option<NonNull<c_void>>,
-        qualifier_size: u32,
-    ) -> Option<u32> {
-        let mut address = AudioObjectPropertyAddress {
-            mSelector: selector,
-            mScope: scope,
-            mElement: kAudioObjectPropertyElementMain,
-        };
-        let mut value = 0_u32;
-        let mut size = std::mem::size_of::<u32>() as u32;
-        let status = unsafe {
-            AudioObjectGetPropertyData(
-                object,
-                NonNull::from(&mut address),
-                qualifier_size,
-                qualifier.map_or(std::ptr::null(), |qualifier| qualifier.as_ptr()),
-                NonNull::from(&mut size),
-                NonNull::from(&mut value).cast(),
-            )
-        };
-        (status == 0 && size as usize == std::mem::size_of::<u32>()).then_some(value)
-    }
-
-    let Ok(id) = device.id() else {
-        return InputTransport::Other;
-    };
-    let uid = CFString::from_str(id.id());
-    let uid_ref: *const CFString = &*uid;
-    let Some(device_id) = read_u32(
-        kAudioObjectSystemObject as AudioObjectID,
-        kAudioHardwarePropertyTranslateUIDToDevice,
-        kAudioObjectPropertyScopeGlobal,
-        Some(NonNull::from(&uid_ref).cast()),
-        std::mem::size_of::<*const CFString>() as u32,
-    )
-    .filter(|device_id| *device_id != 0) else {
-        return InputTransport::Other;
-    };
-    match read_u32(
-        device_id,
-        kAudioDevicePropertyTransportType,
-        kAudioObjectPropertyScopeGlobal,
-        None,
-        0,
-    ) {
-        Some(transport) if transport == kAudioDeviceTransportTypeBuiltIn => {
-            let data_source = read_u32(device_id, DATA_SOURCE_SELECTOR, INPUT_SCOPE, None, 0);
-            // A headphone-jack microphone is built in but stays on with the
-            // lid closed.
-            if crate::platform::clamshell::is_lid_switched_microphone(id.id(), data_source) {
-                InputTransport::BuiltIn
-            } else {
-                InputTransport::Other
-            }
-        }
-        Some(transport)
-            if transport == kAudioDeviceTransportTypeBluetooth
-                || transport == kAudioDeviceTransportTypeBluetoothLE =>
-        {
-            InputTransport::Bluetooth
-        }
-        Some(transport)
-            if transport == kAudioDeviceTransportTypeVirtual
-                || transport == kAudioDeviceTransportTypeAggregate =>
-        {
-            InputTransport::Virtual
-        }
-        _ => InputTransport::Other,
     }
 }
 
@@ -2148,13 +1957,6 @@ mod tests {
             automatic_input_order(&[], &[], None, &[], true),
             Ok(Vec::new())
         );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn mach_event_ticks_are_converted_to_nanoseconds() {
-        assert_eq!(scale_mach_ticks(72_000_000, 125, 3), 3_000_000_000);
-        assert_eq!(scale_mach_ticks(3_000_000_000, 1, 1), 3_000_000_000);
     }
 
     #[test]

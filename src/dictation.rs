@@ -10,7 +10,6 @@ use rubato::{Fft, FixedSync, Indexing, Resampler, WindowFunction};
 // downstream and never modify or retain audio.
 use crate::audio::CaptureInstant;
 
-#[cfg(target_os = "macos")]
 use crate::recording_environment::{RecordingEnvironmentController, RecordingEnvironmentSession};
 
 /// Extra audio kept beyond the oldest pending input while the coordinator catches up.
@@ -86,7 +85,6 @@ pub struct DictationCapture {
     /// Reused across captures for the same microphone rate so shortcut presses
     /// do not recompute FFT plans and Blackman-Harris windows on every start.
     resampler: Option<Fft<f32>>,
-    #[cfg(target_os = "macos")]
     recording_environment: Option<RecordingEnvironmentController>,
 }
 
@@ -105,11 +103,9 @@ struct Recording {
     released_at: Option<CaptureInstant>,
     /// The end of the release tail. Live audio never passes it.
     seal_at: Option<CaptureInstant>,
-    #[cfg(target_os = "macos")]
     environment: RecordingEnvironmentState,
 }
 
-#[cfg(target_os = "macos")]
 enum RecordingEnvironmentState {
     Disabled,
     Pending(RecordingEnvironmentController),
@@ -118,7 +114,6 @@ enum RecordingEnvironmentState {
     },
 }
 
-#[cfg(target_os = "macos")]
 impl RecordingEnvironmentState {
     fn activate(&mut self) {
         if let Self::Pending(controller) = self {
@@ -193,12 +188,10 @@ impl Recording {
             live: None,
             released_at: None,
             seal_at: None,
-            #[cfg(target_os = "macos")]
             environment: RecordingEnvironmentState::Disabled,
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn with_environment(mut self, environment: RecordingEnvironmentState) -> Self {
         self.environment = environment;
         self
@@ -318,12 +311,10 @@ impl DictationCapture {
             previous_clip_end: None,
             recording: None,
             resampler,
-            #[cfg(target_os = "macos")]
             recording_environment: None,
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub fn enable_recording_environment(&mut self, controller: RecordingEnvironmentController) {
         self.recording_environment = Some(controller);
     }
@@ -403,7 +394,6 @@ impl DictationCapture {
     }
 
     fn start_with_pre_roll(&mut self, now: CaptureInstant, duration: Duration, intentional: bool) {
-        #[cfg(target_os = "macos")]
         let environment = match &self.recording_environment {
             Some(controller) if intentional => RecordingEnvironmentState::Active {
                 _session: controller.begin(),
@@ -411,8 +401,6 @@ impl DictationCapture {
             Some(controller) => RecordingEnvironmentState::Pending(controller.clone()),
             None => RecordingEnvironmentState::Disabled,
         };
-        #[cfg(not(target_os = "macos"))]
-        let _ = intentional;
         if let Some(previous) = self.recording.take()
             && let Some(resampler) = previous.resampler
         {
@@ -420,10 +408,7 @@ impl DictationCapture {
         }
         let pre_roll = samples_for(duration, self.sample_rate).min(self.ring.len());
         let recording = Recording::new_with_resampler(now, self.sample_rate, self.resampler.take());
-        #[cfg(target_os = "macos")]
         let mut recording = recording.with_environment(environment);
-        #[cfg(not(target_os = "macos"))]
-        let mut recording = recording;
         recording.intentional = intentional;
         let skip = self.ring.len() - pre_roll;
         let (front, back) = self.ring.as_slices();
@@ -505,7 +490,6 @@ impl DictationCapture {
         let became_intentional = !recording.intentional
             && now.duration_since(recording.started_at) >= MINIMUM_HOLD_DURATION;
         recording.intentional |= became_intentional;
-        #[cfg(target_os = "macos")]
         if became_intentional {
             recording.environment.activate();
         }
