@@ -19,6 +19,8 @@ use crate::dictation::MINIMUM_HOLD_DURATION;
 use crate::interaction_settings::DoubleTapSensitivity;
 use crate::platform::input_state;
 
+pub(crate) mod hook;
+
 pub use crate::platform::event_tap::InputMonitor;
 
 pub(crate) const ESCAPE_KEY_CODE: u16 = 53;

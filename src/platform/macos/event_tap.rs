@@ -2,10 +2,11 @@
 //! tap on its own run loop, tap health checks, and Enter-to-submit
 //! suppression predicted with the listener's own shortcut machine.
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -24,16 +25,11 @@ use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString,
 };
 
-#[cfg(test)]
-use crate::app_settings::HotkeyBinding;
-use crate::app_settings::{DictationMode, HOTKEY_MODIFIERS_MASK, RuntimeHotkey, RuntimeHotkeys};
 use crate::audio::CaptureInstant;
 use crate::doorbell::Doorbell;
-use crate::interaction_settings::DoubleTapSensitivity;
+use crate::suppression::hook::{INPUT_QUEUE_CAPACITY, InputControls, InputHook, Verdict};
 use crate::suppression::{
-    DictationHotkey, ESCAPE_KEY_CODE, InputActivity, InputEvent, KEYPAD_ENTER_KEY_CODE,
-    ObservedInputEvent, PendingInputAcknowledgement, PendingInputEvents, PhysicalSample,
-    RETURN_KEY_CODE, is_own_globe_key,
+    InputActivity, InputEvent, ObservedInputEvent, PendingInputAcknowledgement, PendingInputEvents,
 };
 
 const EVENT_LEFT_MOUSE_DOWN: u32 = 1;
@@ -123,10 +119,6 @@ struct RunLoopSourceContext {
     perform: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
-/// Bounds the event-tap-to-listener queue so a stalled listener cannot grow
-/// memory without limit.
-const INPUT_QUEUE_CAPACITY: usize = 256;
-
 /// Coordinates clean, deadlock-free shutdown of the event-tap thread's
 /// `CFRunLoop` via a sticky version-0 `CFRunLoopSource`, guarded by a mutex
 /// cleared before the run loop and source are released.
@@ -178,9 +170,7 @@ pub struct InputMonitor {
     pub events: Receiver<ObservedInputEvent>,
     pub activity: InputActivity,
     pending: PendingInputEvents,
-    escape_cancels: Arc<AtomicBool>,
-    suspended: Arc<AtomicBool>,
-    submit_guard_state: Arc<AtomicU64>,
+    controls: InputControls,
     stop: Arc<RunLoopStop>,
     worker: Option<JoinHandle<()>>,
 }
@@ -190,40 +180,25 @@ impl InputMonitor {
     /// idle listener can block instead of polling.
     pub fn start(wake: Arc<Doorbell>) -> Result<Self> {
         let (sender, events) = mpsc::sync_channel::<ObservedInputEvent>(INPUT_QUEUE_CAPACITY);
-        let sender = InputSender {
-            events: sender,
-            wake,
-        };
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
         let activity = InputActivity::default();
-        let tap_activity = activity.clone();
         let stop = Arc::new(RunLoopStop::default());
         let tap_stop = stop.clone();
-        let escape_cancels = Arc::new(AtomicBool::new(false));
-        let tap_escape_cancels = escape_cancels.clone();
-        let suspended = Arc::new(AtomicBool::new(false));
-        let tap_suspended = suspended.clone();
-        let submit_guard_state = Arc::new(AtomicU64::new(0));
-        let tap_submit_guard_state = submit_guard_state.clone();
+        let controls = InputControls::default();
         let paste_key_code = crate::platform::keyboard::key_code_for('v').unwrap_or(9);
         let pending = PendingInputEvents::default();
-        let tap_pending = pending.clone();
         tracing::info!(
             paste_key_code,
             "resolved paste key for active keyboard layout"
         );
-        let worker = thread::spawn(move || {
-            run_event_tap(
-                sender,
-                tap_activity,
-                tap_escape_cancels,
-                tap_suspended,
-                tap_submit_guard_state,
-                tap_pending,
-                tap_stop,
-                ready_sender,
-            )
-        });
+        let hook = InputHook::new(
+            sender,
+            wake,
+            activity.clone(),
+            controls.clone(),
+            pending.clone(),
+        );
+        let worker = thread::spawn(move || run_event_tap(hook, tap_stop, ready_sender));
         match ready_receiver.recv_timeout(Duration::from_secs(2)) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
@@ -240,32 +215,26 @@ impl InputMonitor {
             events,
             activity,
             pending,
-            escape_cancels,
-            suspended,
-            submit_guard_state,
+            controls,
             stop,
             worker: Some(worker),
         })
     }
 
     pub fn set_escape_cancels(&self, enabled: bool) {
-        self.escape_cancels.store(enabled, Ordering::Release);
+        self.controls.set_escape_cancels(enabled);
     }
 
     pub fn set_suspended(&self, suspended: bool) {
-        self.suspended.store(suspended, Ordering::Release);
+        self.controls.set_suspended(suspended);
     }
 
     pub fn reset_submit_guard(&self, locked: bool) {
-        let _ = self
-            .submit_guard_state
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                Some((state & !1).wrapping_add(2) | u64::from(locked))
-            });
+        self.controls.reset_submit_guard(locked);
     }
 
     pub fn submit_epoch(&self) -> u64 {
-        self.submit_guard_state.load(Ordering::Acquire) & !1
+        self.controls.submit_epoch()
     }
 
     pub fn pending_events(&self) -> PendingInputEvents {
@@ -289,63 +258,23 @@ impl Drop for InputMonitor {
     }
 }
 
-struct InputSender {
-    events: SyncSender<ObservedInputEvent>,
-    wake: Arc<Doorbell>,
-}
-
-impl InputSender {
-    fn try_send(
-        &self,
-        event: ObservedInputEvent,
-    ) -> Result<(), mpsc::TrySendError<ObservedInputEvent>> {
-        self.events.try_send(event)?;
-        self.wake.ring();
-        Ok(())
-    }
-}
-
 struct EventTapContext {
-    sender: InputSender,
-    activity: InputActivity,
-    escape_cancels: Arc<AtomicBool>,
-    suspended: Arc<AtomicBool>,
-    submit_guard_state: Arc<AtomicU64>,
+    hook: InputHook,
     key_tap: AtomicPtr<c_void>,
     observation_tap: AtomicPtr<c_void>,
     health_source: AtomicPtr<c_void>,
     // Boot-clock nanoseconds of the last input-driven tap check request.
     last_health_request: AtomicU64,
-    shortcut_suppression: Mutex<ShortcutSuppression>,
-    pending: PendingInputEvents,
-    next_sequence: AtomicU64,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_event_tap(
-    sender: InputSender,
-    activity: InputActivity,
-    escape_cancels: Arc<AtomicBool>,
-    suspended: Arc<AtomicBool>,
-    submit_guard_state: Arc<AtomicU64>,
-    pending: PendingInputEvents,
-    stop: Arc<RunLoopStop>,
-    ready: SyncSender<Result<()>>,
-) {
+fn run_event_tap(hook: InputHook, stop: Arc<RunLoopStop>, ready: SyncSender<Result<()>>) {
     // Declared before every tap, source and observer so it outlives them all.
     let mut context = Box::new(EventTapContext {
-        sender,
-        activity,
-        escape_cancels,
-        suspended,
-        submit_guard_state,
+        hook,
         key_tap: AtomicPtr::new(ptr::null_mut()),
         observation_tap: AtomicPtr::new(ptr::null_mut()),
         health_source: AtomicPtr::new(ptr::null_mut()),
         last_health_request: AtomicU64::new(0),
-        shortcut_suppression: Mutex::new(ShortcutSuppression::default()),
-        pending,
-        next_sequence: AtomicU64::new(0),
     });
     let context_ptr = &raw mut *context;
     // SAFETY: This is the dedicated event-tap thread's current run loop.
@@ -803,8 +732,7 @@ unsafe extern "C" fn check_tap_health(info: *mut c_void) {
     if taps.check() {
         // SAFETY: The context outlives the tap set.
         let context = unsafe { &*taps.backend.context };
-        context.activity.invalidate();
-        send_input(context, InputEvent::TapDisabled, CaptureInstant::now());
+        interrupted(context);
     }
 }
 
@@ -914,8 +842,7 @@ unsafe extern "C" fn event_callback(
         );
         // Confirm the re-enable took, and recreate a tap it could not revive.
         request_tap_check(context);
-        context.activity.invalidate();
-        send_input(context, InputEvent::TapDisabled, CaptureInstant::now());
+        interrupted(context);
         return event;
     }
     if event.is_null() {
@@ -934,7 +861,10 @@ unsafe extern "C" fn event_callback(
         // Scroll and trackpad gestures only invalidate Enter-to-submit; never
         // forward them as MouseDown (which would wake the idle listener at
         // 60-120 Hz and discard captures started during scroll inertia).
-        context.activity.mark_interaction(InputEvent::MouseDown);
+        context
+            .hook
+            .activity
+            .mark_interaction(InputEvent::MouseDown);
         return event;
     }
     let input = match event_type {
@@ -976,268 +906,35 @@ unsafe extern "C" fn event_callback(
     // invalidate the request while also being suppressed as part of that press.
     let autorepeat = event_type == EVENT_KEY_DOWN
         && unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) } != 0;
-    let interaction_revision = if autorepeat {
-        context.activity.interaction_revision()
-    } else {
-        context.activity.mark_interaction(input)
-    };
-    if crate::app_settings::hotkey_capture_active() {
-        context.activity.observe(input, false);
-        context
-            .shortcut_suppression
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .reset();
-        return event;
-    }
-    if context.suspended.load(Ordering::Acquire) {
-        context
-            .shortcut_suppression
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .reset();
-        let _ =
-            send_input_with_submit(context, input, capture_at, None, interaction_revision, None);
-        context.activity.observe(input, false);
-        return event;
-    }
-    let mut suppression = context
-        .shortcut_suppression
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let hotkeys = crate::app_settings::runtime_hotkeys();
-    let submit_epoch = suppression.observe_submit(
-        input,
-        capture_at,
-        hotkeys.dictation,
-        SubmitOptions {
-            mode: crate::app_settings::dictation_mode(),
-            double_tap_only: crate::app_settings::double_tap_only(),
-            sensitivity: crate::app_settings::double_tap_sensitivity(),
-            enabled: crate::app_settings::enter_to_submit(),
-        },
-        context.submit_guard_state.load(Ordering::Acquire),
-    );
-    let physical = suppression.take_physical_read();
-    let delivered = send_input_with_submit(
-        context,
-        input,
-        capture_at,
-        submit_epoch,
-        interaction_revision,
-        physical,
-    );
-    let suppress = suppression.process_with_submit(
-        input,
-        hotkeys,
-        delivered,
-        context.escape_cancels.load(Ordering::Acquire),
-        submit_epoch.is_some(),
-    );
-    let own_globe = matches!(input, InputEvent::Key { code, .. }
-        if is_own_globe_key(code, hotkeys.dictation));
-    context.activity.observe(input, suppress || own_globe);
-    if suppress { ptr::null_mut() } else { event }
-}
-
-fn send_input(context: &EventTapContext, event: InputEvent, capture_at: CaptureInstant) -> bool {
-    send_input_with_submit(
-        context,
-        event,
-        capture_at,
-        None,
-        context.activity.interaction_revision(),
-        None,
-    )
-}
-
-fn send_input_with_submit(
-    context: &EventTapContext,
-    event: InputEvent,
-    capture_at: CaptureInstant,
-    submit_epoch: Option<u64>,
-    interaction_revision: u64,
-    physical: Option<PhysicalSample>,
-) -> bool {
-    let sequence = context.next_sequence.fetch_add(1, Ordering::Relaxed);
-    context.pending.push(sequence, capture_at);
-    match context.sender.try_send(ObservedInputEvent {
-        sequence,
-        event,
-        capture_at,
-        submit_epoch,
-        interaction_revision,
-        physical,
-    }) {
-        Ok(()) => true,
-        Err(mpsc::TrySendError::Full(_)) => {
-            context.pending.cancel(sequence);
-            false
-        }
-        Err(mpsc::TrySendError::Disconnected(_)) => {
-            context.pending.cancel(sequence);
-            // SAFETY: The callback runs on the event-tap thread's run loop.
-            unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
-            false
-        }
+    let verdict = context.hook.observe(input, capture_at, autorepeat);
+    stop_if_disconnected(context);
+    match verdict {
+        Verdict::Withhold => ptr::null_mut(),
+        Verdict::Pass => event,
     }
 }
 
-#[derive(Default)]
-struct ShortcutSuppression {
-    // Repeats and releases keep the original press's suppression decision.
-    key_presses: HashMap<u16, bool>,
-    submit_guard: Option<SubmitGuard>,
-    /// The predictor's physical keyboard reading for the current event.
-    physical_read: Option<PhysicalSample>,
+/// Reports input the taps missed to the listener.
+fn interrupted(context: &EventTapContext) {
+    context.hook.interrupted();
+    stop_if_disconnected(context);
 }
 
-#[derive(Clone, Copy)]
-struct SubmitOptions {
-    mode: DictationMode,
-    double_tap_only: bool,
-    sensitivity: DoubleTapSensitivity,
-    enabled: bool,
-}
-
-struct SubmitGuard {
-    epoch: u64,
-    gesture: DictationHotkey,
-}
-
-impl ShortcutSuppression {
-    fn reset(&mut self) {
-        self.key_presses.clear();
-        self.submit_guard = None;
-        self.physical_read = None;
-    }
-
-    /// The physical keyboard reading the last `observe_submit` made.
-    fn take_physical_read(&mut self) -> Option<PhysicalSample> {
-        self.physical_read.take()
-    }
-
-    // Predict only whether Enter must be withheld. The listener still owns audio
-    // and validates this request; sharing its gesture logic prevents a fast Enter
-    // from reaching the input before the listener consumes the locking release.
-    fn observe_submit(
-        &mut self,
-        input: InputEvent,
-        at: CaptureInstant,
-        binding: RuntimeHotkey,
-        options: SubmitOptions,
-        guard_state: u64,
-    ) -> Option<u64> {
-        let SubmitOptions {
-            mode,
-            double_tap_only,
-            sensitivity,
-            enabled,
-        } = options;
-        let epoch = guard_state & !1;
-        if self
-            .submit_guard
-            .as_ref()
-            .is_none_or(|guard| guard.epoch != epoch)
-        {
-            let gesture =
-                DictationHotkey::submit_predictor(at, mode, binding, guard_state & 1 != 0);
-            self.submit_guard = Some(SubmitGuard { epoch, gesture });
-        }
-        let guard = self.submit_guard.as_mut().unwrap();
-        guard.gesture.set_mode(mode);
-        // Double-tap-only eligibility depends on whether the new binding has a
-        // key. Apply it first so imports take effect on this very first edge.
-        guard.gesture.set_binding(binding);
-        guard.gesture.set_double_tap_only(double_tap_only);
-        guard.gesture.set_double_tap_sensitivity(sensitivity);
-        let request = enabled
-            && guard.gesture.is_locked()
-            && matches!(input, InputEvent::Key { code: RETURN_KEY_CODE | KEYPAD_ENTER_KEY_CODE,
-                down: true, flags } if flags & HOTKEY_MODIFIERS_MASK == 0)
-            && match input {
-                InputEvent::Key { code, .. } => !self.key_presses.contains_key(&code),
-                _ => false,
-            };
-        guard.gesture.forget_physical_read();
-        guard.gesture.process(input, at);
-        self.physical_read = guard.gesture.take_physical_read();
-        if request && guard.gesture.finish_locked() {
-            Some(epoch)
-        } else {
-            None
-        }
-    }
-
-    #[cfg(test)]
-    fn process_all(
-        &mut self,
-        input: InputEvent,
-        hotkeys: RuntimeHotkeys,
-        delivered: bool,
-        escape_cancels: bool,
-    ) -> bool {
-        self.process_with_submit(input, hotkeys, delivered, escape_cancels, false)
-    }
-
-    fn process_with_submit(
-        &mut self,
-        input: InputEvent,
-        hotkeys: RuntimeHotkeys,
-        delivered: bool,
-        escape_cancels: bool,
-        submit: bool,
-    ) -> bool {
-        let bindings = [Some(hotkeys.dictation), hotkeys.paste_last];
-        match input {
-            InputEvent::Key {
-                code,
-                down: true,
-                flags,
-            } => *self.key_presses.entry(code).or_insert_with(|| {
-                delivered
-                    && (submit
-                        || (code == ESCAPE_KEY_CODE && escape_cancels)
-                        || bindings
-                            .iter()
-                            .flatten()
-                            .any(|hotkey| hotkey.matches_key_press(code, flags)))
-            }),
-            InputEvent::Key {
-                code, down: false, ..
-            } => self.key_presses.remove(&code).unwrap_or(false),
-            _ => false,
-        }
-    }
-
-    #[cfg(test)]
-    fn process(
-        &mut self,
-        input: InputEvent,
-        paste_key_code: u16,
-        hotkey: RuntimeHotkey,
-        delivered: bool,
-    ) -> bool {
-        let mut paste_last = HotkeyBinding::paste_last_default().runtime();
-        paste_last.key_code = Some(paste_key_code);
-        self.process_all(
-            input,
-            RuntimeHotkeys {
-                dictation: hotkey,
-                paste_last: Some(paste_last),
-            },
-            delivered,
-            false,
-        )
+fn stop_if_disconnected(context: &EventTapContext) {
+    if context.hook.disconnected() {
+        // SAFETY: Callbacks run on the event-tap thread's run loop.
+        unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_settings::RuntimeHotkey;
     use crate::app_settings::{
         COMMAND_KEY_MASK, FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
     };
+    use crate::suppression::DictationHotkey;
     use crate::suppression::tests::*;
     use crate::suppression::{HotkeyAction, STALE_KEY_NEUTRAL_DURATION, State};
     use std::cell::RefCell;
@@ -1252,263 +949,22 @@ mod tests {
         fn CGEventSetIntegerValueField(event: EventRef, field: u32, value: i64);
     }
 
-    #[test]
-    fn fast_enter_is_withheld_without_waiting_for_the_listener() {
-        let mut suppression = ShortcutSuppression::default();
-        let binding = HotkeyBinding::default().runtime();
-        let hotkeys = RuntimeHotkeys {
-            dictation: binding,
-            paste_last: None,
-        };
-        let options = SubmitOptions {
-            mode: DictationMode::TapOrHold,
-            double_tap_only: false,
-            sensitivity: DoubleTapSensitivity::Normal,
-            enabled: true,
-        };
-        let mut event = |input, millis| {
-            let intent = suppression.observe_submit(input, at_ms(millis), binding, options, 0);
-            let consumed =
-                suppression.process_with_submit(input, hotkeys, true, false, intent.is_some());
-            (intent, consumed)
-        };
-        assert_eq!(event(InputEvent::Flags(OPTION_KEY_MASK), 0), (None, false));
-        assert_eq!(event(InputEvent::Flags(0), 40), (None, false));
-        let down = InputEvent::Key {
-            code: RETURN_KEY_CODE,
-            down: true,
-            flags: 0,
-        };
-        let up = InputEvent::Key {
-            code: RETURN_KEY_CODE,
-            down: false,
-            flags: 0,
-        };
-        assert_eq!(event(down, 41), (Some(0), true));
-        assert_eq!(
-            event(down, 42),
-            (None, true),
-            "repeat keeps the first suppression decision"
-        );
-        assert_eq!(event(up, 43), (None, true));
-        assert_eq!(
-            event(down, 60),
-            (None, false),
-            "outside recording Enter works normally"
-        );
-    }
-
-    #[test]
-    fn submit_requires_a_lock_bare_enter_and_an_enabled_option() {
-        let binding = HotkeyBinding::default().runtime();
-        for (locked, enabled, flags, expected) in [
-            (false, true, 0, false),
-            (true, false, 0, false),
-            (true, true, SHIFT_KEY_MASK, false),
-            (true, true, 0, true),
-        ] {
-            let mut suppression = ShortcutSuppression::default();
-            let options = SubmitOptions {
-                mode: DictationMode::TapOrHold,
-                double_tap_only: false,
-                sensitivity: DoubleTapSensitivity::Normal,
-                enabled,
-            };
-            let result = suppression.observe_submit(
-                InputEvent::Key {
-                    code: KEYPAD_ENTER_KEY_CODE,
-                    down: true,
-                    flags,
-                },
-                at_ms(10),
-                binding,
-                options,
-                u64::from(locked),
-            );
-            assert_eq!(result.is_some(), expected);
-        }
-    }
-
-    #[test]
-    fn an_external_cancel_invalidates_the_predicted_lock() {
-        let binding = HotkeyBinding::default().runtime();
-        let options = SubmitOptions {
-            mode: DictationMode::TapOrHold,
-            double_tap_only: false,
-            sensitivity: DoubleTapSensitivity::Normal,
-            enabled: true,
-        };
-        let mut suppression = ShortcutSuppression::default();
-        suppression.observe_submit(
-            InputEvent::Flags(OPTION_KEY_MASK),
-            at_ms(0),
-            binding,
-            options,
-            0,
-        );
-        suppression.observe_submit(InputEvent::Flags(0), at_ms(40), binding, options, 0);
-        assert!(
-            suppression
-                .submit_guard
-                .as_ref()
-                .unwrap()
-                .gesture
-                .is_locked()
-        );
-        assert_eq!(
-            suppression.observe_submit(
-                InputEvent::Key {
-                    code: RETURN_KEY_CODE,
-                    down: true,
-                    flags: 0
-                },
-                at_ms(41),
-                binding,
-                options,
-                2
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn submit_prediction_uses_the_same_double_tap_preset_as_capture() {
-        let binding = RuntimeHotkey {
-            modifiers: crate::app_settings::modifiers_from_flags(SHIFT_KEY_MASK),
-            key_code: Some(49),
-        };
-        let hotkeys = RuntimeHotkeys {
-            dictation: binding,
-            paste_last: None,
-        };
-        for (sensitivity, second_release, locked) in [
-            (DoubleTapSensitivity::Short, 290, false),
-            (DoubleTapSensitivity::Normal, 290, true),
-            (DoubleTapSensitivity::Tolerant, 390, true),
-        ] {
-            for double_tap_only in [false, true] {
-                let options = SubmitOptions {
-                    mode: DictationMode::DoubleTap,
-                    double_tap_only,
-                    sensitivity,
-                    enabled: true,
-                };
-                let mut suppression = ShortcutSuppression::default();
-                for (down, ms) in [(true, 0), (false, 40), (true, 150), (false, second_release)] {
-                    let input = InputEvent::Key {
-                        code: 49,
-                        down,
-                        flags: SHIFT_KEY_MASK,
-                    };
-                    let intent = suppression.observe_submit(input, at_ms(ms), binding, options, 0);
-                    assert!(intent.is_none());
-                    suppression.process_with_submit(input, hotkeys, true, false, false);
-                }
-                let input = InputEvent::Key {
-                    code: RETURN_KEY_CODE,
-                    down: true,
-                    flags: 0,
-                };
-                let intent = suppression.observe_submit(
-                    input,
-                    at_ms(second_release + 1),
-                    binding,
-                    options,
-                    0,
-                );
-                assert_eq!(
-                    intent.is_some(),
-                    locked,
-                    "{sensitivity:?}, double_tap_only={double_tap_only}"
-                );
-                assert_eq!(
-                    suppression.process_with_submit(input, hotkeys, true, false, intent.is_some()),
-                    locked
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn importing_a_key_binding_enables_double_tap_only_on_the_first_edge() {
-        let old = HotkeyBinding::default().runtime();
-        let new = RuntimeHotkey {
-            modifiers: crate::app_settings::modifiers_from_flags(SHIFT_KEY_MASK),
-            key_code: Some(49),
-        };
-        let mut suppression = ShortcutSuppression::default();
-        let options = SubmitOptions {
-            mode: DictationMode::DoubleTap,
-            double_tap_only: false,
-            sensitivity: DoubleTapSensitivity::Normal,
-            enabled: true,
-        };
-        suppression.observe_submit(InputEvent::Flags(0), at_ms(0), old, options, 0);
-        let options = SubmitOptions {
-            double_tap_only: true,
-            ..options
-        };
-        for (index, (down, ms)) in [(true, 100), (false, 140), (true, 200), (false, 240)]
-            .into_iter()
-            .enumerate()
-        {
-            let input = InputEvent::Key {
-                code: 49,
-                down,
-                flags: SHIFT_KEY_MASK,
-            };
-            assert!(
-                suppression
-                    .observe_submit(input, at_ms(ms), new, options, 0)
-                    .is_none()
-            );
-            let gesture = &suppression.submit_guard.as_ref().unwrap().gesture;
-            assert!(
-                gesture.double_tap_only,
-                "the new key binding must be applied before eligibility"
-            );
-            assert_eq!(
-                gesture.is_recording(),
-                index == 3,
-                "the first tap must never start capture"
-            );
-        }
-        assert_eq!(
-            suppression.observe_submit(
-                InputEvent::Key {
-                    code: RETURN_KEY_CODE,
-                    down: true,
-                    flags: 0
-                },
-                at_ms(241),
-                new,
-                options,
-                0,
-            ),
-            Some(0)
-        );
-    }
-
     // Drive the real callback without installing a tap or posting global input.
     fn callback_input(timestamps_and_events: &[(u64, InputEvent)]) -> Vec<ObservedInputEvent> {
         let (sender, receiver) = mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         let mut context = EventTapContext {
-            sender: InputSender {
-                events: sender,
-                wake: Arc::default(),
-            },
-            activity: InputActivity::default(),
-            escape_cancels: Arc::new(AtomicBool::new(false)),
-            suspended: Arc::new(AtomicBool::new(false)),
-            submit_guard_state: Arc::new(AtomicU64::new(0)),
+            hook: InputHook::new(
+                sender,
+                Arc::default(),
+                InputActivity::default(),
+                InputControls::default(),
+                PendingInputEvents::default(),
+            ),
             key_tap: AtomicPtr::new(ptr::null_mut()),
             observation_tap: AtomicPtr::new(ptr::null_mut()),
             // No source: the callback's tap-check request is a no-op here.
             health_source: AtomicPtr::new(ptr::null_mut()),
             last_health_request: AtomicU64::new(0),
-            shortcut_suppression: Mutex::new(ShortcutSuppression::default()),
-            pending: PendingInputEvents::default(),
-            next_sequence: AtomicU64::new(0),
         };
         for &(timestamp, input) in timestamps_and_events {
             // SAFETY: This locally owned event and context live through the callback.
@@ -1832,64 +1288,6 @@ mod tests {
     }
 
     #[test]
-    fn consumed_dictation_keys_preserve_continuation_but_typing_and_clicks_do_not() {
-        for flags in [NO_FLAGS, SHIFT_KEY_MASK] {
-            let activity = InputActivity::default();
-            let mut suppression = ShortcutSuppression::default();
-            let binding = RuntimeHotkey {
-                modifiers: crate::app_settings::modifiers_from_flags(flags),
-                key_code: Some(96),
-            };
-            let revision = activity.revision();
-            for down in [true, true, false] {
-                let input = InputEvent::Key {
-                    code: 96,
-                    down,
-                    flags,
-                };
-                let suppressed = suppression.process(input, 47, binding, true);
-                assert!(suppressed);
-                activity.observe(input, suppressed);
-            }
-            assert_eq!(activity.revision(), revision);
-
-            let typed = InputEvent::Key {
-                code: 0,
-                down: true,
-                flags: NO_FLAGS,
-            };
-            activity.observe(typed, suppression.process(typed, 47, binding, true));
-            assert_eq!(activity.revision(), revision + 1);
-            activity.observe(InputEvent::MouseDown, false);
-            assert_eq!(activity.revision(), revision + 2);
-
-            let undelivered = InputEvent::Key {
-                code: 96,
-                down: true,
-                flags,
-            };
-            activity.observe(
-                undelivered,
-                suppression.process(undelivered, 47, binding, false),
-            );
-            assert_eq!(activity.revision(), revision + 3);
-        }
-    }
-
-    #[test]
-    fn modifier_only_shortcuts_pass_through_after_delivery() {
-        for (flags, binding) in [
-            (OPTION_KEY_MASK, option_binding()),
-            (FUNCTION_KEY_MASK, function_binding()),
-        ] {
-            let mut suppression = ShortcutSuppression::default();
-
-            assert!(!suppression.process(InputEvent::Flags(flags), 47, binding, true));
-            assert!(!suppression.process(InputEvent::Flags(NO_FLAGS), 47, binding, true));
-        }
-    }
-
-    #[test]
     fn delayed_neutral_callback_after_recovery_preserves_the_next_hold() {
         for double_tap_enabled in [false, true] {
             for (neutral_event, offset_ms) in [
@@ -2099,111 +1497,5 @@ mod tests {
                 Some(HotkeyAction::Finish)
             );
         }
-    }
-
-    #[test]
-    fn key_chord_starts_on_key_down_and_finishes_on_key_up() {
-        let now = capture_time();
-        let binding = RuntimeHotkey {
-            modifiers: crate::app_settings::modifiers_from_flags(SHIFT_KEY_MASK),
-            key_code: Some(49),
-        };
-        let mut hotkey = DictationHotkey::with_binding(false, now, true, binding);
-        let key_down = InputEvent::Key {
-            code: 49,
-            down: true,
-            flags: SHIFT_KEY_MASK,
-        };
-
-        assert_eq!(hotkey.process(key_down, now), Some(HotkeyAction::Start));
-        assert_eq!(
-            hotkey.process(
-                InputEvent::Key {
-                    code: 49,
-                    down: false,
-                    flags: SHIFT_KEY_MASK,
-                },
-                now + Duration::from_secs(1),
-            ),
-            Some(HotkeyAction::Finish)
-        );
-
-        let mut suppression = ShortcutSuppression::default();
-        assert!(suppression.process(key_down, 42, binding, true));
-        assert!(suppression.process(
-            InputEvent::Key {
-                code: 49,
-                down: false,
-                flags: SHIFT_KEY_MASK,
-            },
-            42,
-            binding,
-            true,
-        ));
-    }
-
-    #[test]
-    fn escape_is_suppressed_while_it_controls_dictation() {
-        let mut suppression = ShortcutSuppression::default();
-        let hotkeys = RuntimeHotkeys::default();
-        let down = InputEvent::Key {
-            code: ESCAPE_KEY_CODE,
-            down: true,
-            flags: NO_FLAGS,
-        };
-        let up = InputEvent::Key {
-            code: ESCAPE_KEY_CODE,
-            down: false,
-            flags: NO_FLAGS,
-        };
-
-        assert!(!suppression.process_all(down, hotkeys, true, false));
-        assert!(!suppression.process_all(up, hotkeys, true, false));
-        assert!(!suppression.process_all(down, hotkeys, false, true));
-        assert!(!suppression.process_all(up, hotkeys, false, true));
-
-        // Cancelling the capture clears escape_cancels before the key lifts;
-        // the repeat and release keep the press's suppression decision.
-        assert!(suppression.process_all(down, hotkeys, true, true));
-        assert!(suppression.process_all(down, hotkeys, true, false));
-        assert!(suppression.process_all(up, hotkeys, true, false));
-        assert!(!suppression.process_all(down, hotkeys, true, false));
-    }
-
-    #[test]
-    fn option_shift_v_pastes_last_transcript() {
-        let now = capture_time();
-        let mut hotkey = test_hotkey(true, now);
-        let paste_key_code = HotkeyBinding::paste_last_default()
-            .key
-            .expect("default paste key")
-            .code;
-        let key_down = InputEvent::Key {
-            code: paste_key_code,
-            down: true,
-            flags: OPTION_KEY_MASK | SHIFT_KEY_MASK,
-        };
-        assert_eq!(
-            hotkey.process(key_down, now + Duration::from_millis(50)),
-            Some(HotkeyAction::PasteLast)
-        );
-        assert_eq!(
-            hotkey.process(key_down, now + Duration::from_millis(60)),
-            None
-        );
-        assert!(!hotkey.is_recording());
-        let mut suppression = ShortcutSuppression::default();
-        assert!(suppression.process(key_down, paste_key_code, option_binding(), true));
-        assert!(suppression.process(key_down, paste_key_code, option_binding(), true));
-        assert!(suppression.process(
-            InputEvent::Key {
-                code: paste_key_code,
-                down: false,
-                flags: OPTION_KEY_MASK | SHIFT_KEY_MASK,
-            },
-            paste_key_code,
-            option_binding(),
-            true,
-        ));
     }
 }

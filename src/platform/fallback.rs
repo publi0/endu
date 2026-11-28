@@ -201,30 +201,52 @@ pub mod audio {
 }
 
 pub mod paste {
+    use std::path::Path;
+
     use color_eyre::eyre::{Result, bail};
 
-    use crate::paste::{PasteOptions, PasteOutcome};
-    use crate::suppression::InputActivity;
+    /// Nothing to put back: this clipboard never holds anything.
+    #[derive(Clone, Debug, Default, Eq, PartialEq)]
+    pub struct ClipboardSnapshot;
 
-    /// Delivers transcripts into the foreground application.
-    pub struct Paster;
+    pub struct Clipboard;
 
-    impl Paster {
-        pub fn new(_activity: InputActivity) -> Self {
+    impl Clipboard {
+        pub fn system() -> Self {
             Self
         }
 
-        pub fn prepare(&mut self) {}
-
-        pub fn paste(
-            &mut self,
-            _text: &str,
-            _target: &crate::context::ContextSnapshot,
-            _options: PasteOptions,
-            _commit: impl Fn() -> bool,
-        ) -> Result<PasteOutcome> {
-            bail!("pasting is not available on this platform yet")
+        pub fn change_count(&self) -> isize {
+            0
         }
+
+        pub fn capture(&self) -> Result<ClipboardSnapshot> {
+            Ok(ClipboardSnapshot)
+        }
+
+        pub fn write_text(&self, _text: &str) -> Result<()> {
+            bail!("the clipboard is not available on this platform yet")
+        }
+
+        pub fn restore(&self, _snapshot: &ClipboardSnapshot) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    pub fn post_paste(_pid: i32) -> Result<()> {
+        bail!("pasting is not available on this platform yet")
+    }
+
+    pub fn post_return(_pid: i32) -> Result<()> {
+        bail!("posting Return is not available on this platform yet")
+    }
+
+    pub fn type_text(_text: &str, _pid: i32) -> Result<()> {
+        bail!("typing is not available on this platform yet")
+    }
+
+    pub fn types_instead_of_pasting(_install: &Path) -> bool {
+        false
     }
 }
 
