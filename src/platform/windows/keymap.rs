@@ -183,20 +183,42 @@ pub fn mac_code(vk: u16, extended: bool) -> u16 {
         .unwrap_or(UNMAPPED_BASE + vk)
 }
 
+fn is_extended_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        VK_RCONTROL
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+            | VK_APPS
+            | VK_INSERT
+            | VK_DELETE
+            | VK_HOME
+            | VK_END
+            | VK_PRIOR
+            | VK_NEXT
+            | VK_LEFT
+            | VK_UP
+            | VK_RIGHT
+            | VK_DOWN
+            | VK_DIVIDE
+    )
+}
+
 /// The Windows virtual key for a shortcut-machine code, and whether it is an
 /// extended key. Modifier codes give the sided key.
 pub fn virtual_key(code: u16) -> Option<(u16, bool)> {
     if code >= UNMAPPED_BASE {
         return u8::try_from(code - UNMAPPED_BASE)
             .ok()
-            .map(|vk| (u16::from(vk), false));
+            .map(|vk| (u16::from(vk), is_extended_vk(u16::from(vk))));
     }
     if code == 76 {
         return Some((VK_RETURN, true));
     }
     (0x08..=0xFE)
         .find(|&vk| !matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU) && mac_code(vk, false) == code)
-        .map(|vk| (vk, false))
+        .map(|vk| (vk, is_extended_vk(vk)))
 }
 
 #[cfg(test)]
@@ -249,9 +271,15 @@ mod tests {
             if let Some(previous) = seen.insert(code, vk) {
                 panic!("virtual keys {previous:#x} and {vk:#x} share code {code}");
             }
-            assert_eq!(virtual_key(code), Some((vk, false)), "virtual key {vk:#x}");
+            assert_eq!(
+                virtual_key(code),
+                Some((vk, is_extended_vk(vk))),
+                "virtual key {vk:#x}"
+            );
         }
         assert_eq!(virtual_key(KEYPAD_ENTER_KEY_CODE), Some((VK_RETURN, true)));
+        assert_eq!(virtual_key(RETURN_KEY_CODE), Some((VK_RETURN, false)));
+        assert_eq!(virtual_key(115), Some((VK_HOME, true)));
     }
 
     #[test]

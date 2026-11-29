@@ -22,6 +22,7 @@ static STATE: AtomicU8 = AtomicU8::new(UNKNOWN);
 
 /// Whether the lid is closed, as the last notification said.
 pub fn closed() -> bool {
+    watch();
     STATE.load(Ordering::Acquire) == CLOSED
 }
 

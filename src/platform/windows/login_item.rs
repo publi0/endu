@@ -28,7 +28,7 @@ pub fn status() -> Result<LoginItemStatus> {
     let Some(registered) = util::user_string(RUN_KEY, VALUE) else {
         return Ok(LoginItemStatus::Disabled);
     };
-    if registered != command()? {
+    if !registered.eq_ignore_ascii_case(&command()?) {
         // Another copy of Endu registered itself; this one is not.
         return Ok(LoginItemStatus::Disabled);
     }

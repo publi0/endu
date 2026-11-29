@@ -3,8 +3,13 @@
 
 use std::cell::Cell;
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, RPC_E_CHANGED_MODE, WIN32_ERROR,
+};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED, CoInitializeEx,
+    CoUninitialize,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
@@ -27,20 +32,42 @@ pub fn from_wide(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..end])
 }
 
-/// Joins the process-wide multithreaded apartment on this thread, once.
-/// Every Endu thread that calls COM or WinRT is a worker thread, never the
-/// UI thread, so the MTA is right for all of them.
+struct ComGuard {
+    joined: Cell<bool>,
+    should_uninitialize: Cell<bool>,
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninitialize.get() {
+            // SAFETY: Balances the `CoInitializeEx` that succeeded on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Joins the process-wide multithreaded apartment on this thread, once, and
+/// balances `CoInitializeEx` with `CoUninitialize` when the thread exits.
 pub fn ensure_com() {
     thread_local! {
-        static JOINED: Cell<bool> = const { Cell::new(false) };
+        static GUARD: ComGuard = const {
+            ComGuard {
+                joined: Cell::new(false),
+                should_uninitialize: Cell::new(false),
+            }
+        };
     }
-    JOINED.with(|joined| {
-        if !joined.get() {
-            // S_FALSE (already joined) is fine; RPC_E_CHANGED_MODE means the
-            // thread is an STA, which also works for these calls.
+    GUARD.with(|guard| {
+        if !guard.joined.get() {
             // SAFETY: Plain apartment initialization for the calling thread.
-            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            joined.set(true);
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if hr.is_ok() {
+                guard.joined.set(true);
+                guard.should_uninitialize.set(true);
+            } else if hr == RPC_E_CHANGED_MODE {
+                // Already initialized as STA; usable without calling CoUninitialize.
+                guard.joined.set(true);
+            }
         }
     });
 }
@@ -205,23 +232,37 @@ pub fn delete_user_value(key: &str, value: &str) -> Result<(), WIN32_ERROR> {
     }
 }
 
-/// Opens a URI such as `ms-settings:privacy-microphone` with its handler.
+/// Opens a URI such as `ms-settings:privacy-microphone` with its handler
+/// on a short-lived STA thread so Shell/UWP handlers always see STA COM and
+/// never block the caller.
 pub fn open_uri(uri: &str) {
-    // SAFETY: Valid NUL-terminated strings; no window owns the request.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(uri),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // ShellExecute reports success as a value above 32.
-    if result.0 as usize <= 32 {
-        tracing::warn!(uri, "could not open a Windows Settings page");
-    }
+    let uri = uri.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("endu-open-uri".into())
+        .spawn(move || {
+            // SAFETY: STA COM is required by ShellExecuteW for shell/UWP URIs.
+            let hr =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            // SAFETY: Valid NUL-terminated strings; no window owns the request.
+            let result = unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    &HSTRING::from(uri.as_str()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if hr.is_ok() {
+                // SAFETY: Balances the STA CoInitializeEx above.
+                unsafe { CoUninitialize() };
+            }
+            // ShellExecute reports success as a value above 32.
+            if result.0 as usize <= 32 {
+                tracing::warn!(uri, "could not open a Windows Settings page");
+            }
+        });
 }
 
 #[cfg(test)]

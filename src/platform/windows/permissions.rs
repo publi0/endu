@@ -13,7 +13,11 @@ const CONSENT_STORE: &str =
 /// or "Let desktop apps access your microphone" is off. Windows has no
 /// prompt for desktop apps, so a denial always needs Settings.
 pub fn microphone() -> PermissionState {
-    let denied = |value: Option<String>| value.as_deref() == Some("Deny");
+    let denied = |value: Option<String>| {
+        value
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case("deny"))
+    };
     if denied(util::machine_string(
         HKEY_LOCAL_MACHINE,
         CONSENT_STORE,

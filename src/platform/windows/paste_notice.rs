@@ -83,12 +83,14 @@ impl PasteNotice {
             height as i32,
             (gap * scale).round() as i32,
         );
+        let inset = (12.0 * scale).round() as usize;
+        let text_width = width.saturating_sub(inset * 2).max(1);
         let title = text_mask(
             self.copy.0,
             (13.0 * scale).round() as i32,
             700,
             TextLayout::Line,
-            width,
+            text_width,
             (20.0 * scale).round() as usize,
         );
         let detail = text_mask(
@@ -96,7 +98,7 @@ impl PasteNotice {
             (11.0 * scale).round() as i32,
             400,
             TextLayout::Wrapped,
-            (width as f32 - 24.0 * scale).round() as usize,
+            text_width,
             (32.0 * scale).round() as usize,
         );
         let Some(pixels) = self.overlay.frame(width, height) else {
@@ -107,8 +109,8 @@ impl PasteNotice {
             pixels,
             width,
             &title,
-            width,
-            (0, (10.0 * scale).round() as usize),
+            text_width,
+            (inset, (10.0 * scale).round() as usize),
             [1.0, 1.0, 1.0],
             1.0,
         );
@@ -116,11 +118,8 @@ impl PasteNotice {
             pixels,
             width,
             &detail,
-            (width as f32 - 24.0 * scale).round() as usize,
-            (
-                (12.0 * scale).round() as usize,
-                (34.0 * scale).round() as usize,
-            ),
+            text_width,
+            (inset, (34.0 * scale).round() as usize),
             [0.78, 0.80, 0.83],
             1.0,
         );

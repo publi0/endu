@@ -810,6 +810,10 @@ impl HudModel {
             cancel_pressed: self.cancel_press.value.clamp(0.0, 1.0),
             _cancel_padding: 0.0,
         };
+        if !keep_rendering {
+            self.phase = Phase::Hidden;
+            self.notice = None;
+        }
         (uniforms, keep_rendering)
     }
 
@@ -853,5 +857,35 @@ impl Spring {
     ) -> bool {
         (self.value - target).abs() <= value_epsilon
             && self.velocity.abs() <= value_epsilon * angular_frequency
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_phases_return_to_hidden_and_inactive_after_exit() {
+        let mut model = HudModel::new();
+        let start = Instant::now();
+        model.handle(DictationIndicatorEvent::Started);
+        model.handle(DictationIndicatorEvent::Cancelled);
+        assert!(model.should_be_active());
+
+        let mut now = start;
+        let mut settled = false;
+        for _ in 0..120 {
+            now += Duration::from_millis(16);
+            let (_, keep_rendering) = model.step_frame(now);
+            if !keep_rendering {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "cancelled HUD should settle within two seconds");
+        assert!(
+            !model.should_be_active(),
+            "settled HUD must return to Phase::Hidden so the UI loop rests"
+        );
     }
 }

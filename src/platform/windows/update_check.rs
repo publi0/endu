@@ -80,19 +80,33 @@ fn file_version(path: &Path) -> Option<String> {
 /// Seconds the helper waits for this process to exit before starting anyway.
 const RELAUNCH_WAIT_SECONDS: u32 = 30;
 
+fn powershell_path() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|root| root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("powershell.exe"))
+}
+
 /// A hidden, detached PowerShell that waits for `pid` to exit, removes the
 /// replaced executable and starts `executable`. Values travel in the
 /// environment, never interpolated into the script.
 fn relaunch_command(pid: u32, executable: &Path) -> std::process::Command {
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    // Do not combine DETACHED_PROCESS with CREATE_NO_WINDOW: Microsoft
+    // documents them as mutually exclusive (DETACHED_PROCESS ignores
+    // CREATE_NO_WINDOW).
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let script = format!(
         "Wait-Process -Id ([int]$env:ENDU_RELAUNCH_PID) -Timeout {RELAUNCH_WAIT_SECONDS} -ErrorAction SilentlyContinue; \
-         Remove-Item -LiteralPath ($env:ENDU_RELAUNCH_EXE + '{REPLACED_SUFFIX}') -Force -ErrorAction SilentlyContinue; \
+         $old = $env:ENDU_RELAUNCH_EXE + '{REPLACED_SUFFIX}'; \
+         for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $old); $i++) {{ \
+           Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue; \
+           if (Test-Path -LiteralPath $old) {{ Start-Sleep -Milliseconds 150 }} \
+         }}; \
          Start-Process -FilePath $env:ENDU_RELAUNCH_EXE"
     );
-    let mut command = std::process::Command::new("powershell.exe");
+    let mut command = std::process::Command::new(powershell_path());
     command
         .args([
             "-NoProfile",
@@ -108,7 +122,7 @@ fn relaunch_command(pid: u32, executable: &Path) -> std::process::Command {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         // Quitting Endu must not take the helper with it.
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     command
 }
 

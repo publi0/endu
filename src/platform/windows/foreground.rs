@@ -125,7 +125,7 @@ impl Application {
             bail!("Windows did not report the foreground process");
         }
         let mut process = Process::open(pid);
-        let path = process.as_ref().and_then(Process::path);
+        let mut path = process.as_ref().and_then(Process::path);
         if path
             .as_ref()
             .and_then(|path| path.file_name())
@@ -134,17 +134,21 @@ impl Application {
         {
             pid = app;
             process = Process::open(pid);
+            path = process.as_ref().and_then(Process::path);
         }
         let started = process.as_ref().and_then(Process::started).unwrap_or(0);
-        let path = process.as_ref().and_then(Process::path);
         Ok(Self { pid, started, path })
+    }
+
+    pub(crate) fn pid(&self) -> Option<i32> {
+        i32::try_from(self.pid).ok().filter(|pid| *pid > 0)
     }
 
     pub fn current_process_id(&self) -> Option<i32> {
         if Self::capture().ok().as_ref() != Some(self) {
             return None;
         }
-        i32::try_from(self.pid).ok().filter(|pid| *pid > 0)
+        self.pid()
     }
 
     /// The directory the executable is installed in.
@@ -190,26 +194,32 @@ fn file_description(path: &std::path::Path) -> Option<String> {
         .as_bool()
         .then_some((value.cast_const().cast(), length))
     };
-    let (translations, length) = query(r"\VarFileInfo\Translation")?;
-    if length < 4 {
-        return None;
-    }
-    // SAFETY: The translation table holds at least one (language, code page)
-    // pair of u16s inside `data`.
-    let (language, code_page) = unsafe {
-        let pair = translations.cast::<u16>();
-        (pair.read_unaligned(), pair.add(1).read_unaligned())
+    let read_description = |language: u16, code_page: u16| -> Option<String> {
+        let (text, length) = query(&format!(
+            r"\StringFileInfo\{language:04x}{code_page:04x}\FileDescription"
+        ))?;
+        if length == 0 {
+            return None;
+        }
+        // SAFETY: The string value holds `length` UTF-16 units inside `data`.
+        let units = unsafe { std::slice::from_raw_parts(text.cast::<u16>(), length as usize) };
+        let description = from_wide(units).trim().to_owned();
+        (!description.is_empty()).then_some(description)
     };
-    let (text, length) = query(&format!(
-        r"\StringFileInfo\{language:04x}{code_page:04x}\FileDescription"
-    ))?;
-    if length == 0 {
-        return None;
+    if let Some((translations, length)) = query(r"\VarFileInfo\Translation") {
+        let count = (length as usize) / 4;
+        for index in 0..count {
+            // SAFETY: Each entry is a (language, code_page) pair of u16s inside `data`.
+            let (language, code_page) = unsafe {
+                let pair = translations.cast::<u16>().add(index * 2);
+                (pair.read_unaligned(), pair.add(1).read_unaligned())
+            };
+            if let Some(description) = read_description(language, code_page) {
+                return Some(description);
+            }
+        }
     }
-    // SAFETY: The string value holds `length` UTF-16 units inside `data`.
-    let units = unsafe { std::slice::from_raw_parts(text.cast::<u16>(), length as usize) };
-    let description = from_wide(units).trim().to_owned();
-    (!description.is_empty()).then_some(description)
+    read_description(0x0409, 0x04b0)
 }
 
 thread_local! {
@@ -269,7 +279,7 @@ impl ActivationObserver {
                 // SAFETY: Reads this thread's id.
                 let _ = ready.send(unsafe { GetCurrentThreadId() });
                 // SAFETY: The standard message loop for this thread's hook.
-                while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
+                while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
                     unsafe {
                         let _ = TranslateMessage(&message);
                         DispatchMessageW(&message);

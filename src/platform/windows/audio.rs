@@ -9,9 +9,10 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::Media::KernelStreaming::{
     IKsJackDescription, KSJACK_DESCRIPTION, KSNODETYPE_MICROPHONE_ARRAY, ePortConnIntegratedDevice,
+    ePortConnUnknown,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::{Interface, PWSTR};
@@ -96,6 +97,9 @@ static HARDWARE_WATCHING: OnceLock<bool> = OnceLock::new();
 /// the process: WASAPI calls the client on its own threads.
 pub fn watch_hardware_changes() -> bool {
     *HARDWARE_WATCHING.get_or_init(|| {
+        // Keep the process MTA alive even if the first calling thread exits.
+        // SAFETY: Process-lifetime MTA usage cookie; intentionally retained.
+        let _ = unsafe { CoIncrementMTAUsage() };
         util::ensure_com();
         // SAFETY: Standard enumerator creation in the joined apartment.
         let enumerator: windows::core::Result<IMMDeviceEnumerator> =
@@ -180,11 +184,24 @@ fn is_integrated_microphone(part: &IPart) -> bool {
             let jacks = IKsJackDescription::from_raw(raw);
             let count = jacks.GetJackCount().unwrap_or(0);
             if count > 0 {
-                return (0..count).all(|index| {
+                let mut saw_known_connection = false;
+                let mut all_integrated = true;
+                for index in 0..count {
                     let mut jack = KSJACK_DESCRIPTION::default();
-                    jacks.GetJackDescription(index, &mut jack).is_ok()
-                        && jack.PortConnection == ePortConnIntegratedDevice
-                });
+                    if jacks.GetJackDescription(index, &mut jack).is_err() {
+                        all_integrated = false;
+                        continue;
+                    }
+                    if jack.PortConnection != ePortConnUnknown {
+                        saw_known_connection = true;
+                        if jack.PortConnection != ePortConnIntegratedDevice {
+                            all_integrated = false;
+                        }
+                    }
+                }
+                if saw_known_connection {
+                    return all_integrated;
+                }
             }
         }
         part.GetSubType()

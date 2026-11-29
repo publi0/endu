@@ -74,16 +74,29 @@ fn read(account: &str) -> Result<Option<Vec<u8>>, windows::core::Error> {
     Ok(Some(bytes))
 }
 
+/// Volatile zeroize so the compiler cannot elide wiping secret buffers.
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid writable reference inside `bytes`.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 pub fn read_secret(account: &str) -> SecretRead {
     if cfg!(test) {
         return SecretRead::Missing;
     }
     match read(account) {
-        Ok(Some(bytes)) => String::from_utf8(bytes)
-            .ok()
-            .map(|key| key.trim().to_owned())
-            .filter(|key| !key.is_empty())
-            .map_or(SecretRead::Missing, SecretRead::Found),
+        Ok(Some(mut bytes)) => {
+            let result = std::str::from_utf8(&bytes)
+                .ok()
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty())
+                .map_or(SecretRead::Missing, SecretRead::Found);
+            wipe(&mut bytes);
+            result
+        }
         Ok(None) => SecretRead::Missing,
         Err(error) => {
             tracing::warn!(code = ?error.code(), "Credential Manager refused a read");
@@ -93,12 +106,37 @@ pub fn read_secret(account: &str) -> SecretRead {
 }
 
 pub fn item_exists(account: &str) -> bool {
-    !cfg!(test) && matches!(read(account), Ok(Some(_)))
+    if cfg!(test) {
+        return false;
+    }
+    let Ok(target) = target(account) else {
+        return false;
+    };
+    let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: Checks existence and frees immediately without copying the blob.
+    match unsafe {
+        CredReadW(
+            PCWSTR(target.as_ptr()),
+            CRED_TYPE_GENERIC,
+            None,
+            &mut credential,
+        )
+    } {
+        Ok(()) => {
+            // SAFETY: CredReadW succeeded, so `credential` must be freed.
+            unsafe { CredFree(credential.cast()) };
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 /// Writes the credential in place: Credential Manager replaces an existing
 /// one with the same name, so nothing is deleted first.
 pub fn store_secret(account: &str, secret: &str) -> Result<()> {
+    if cfg!(test) {
+        bail!("Credential Manager writes are disabled in tests.");
+    }
     let target = target(account)?;
     if secret.len() > MAX_SECRET_BYTES {
         bail!("The key is too long for Windows Credential Manager.");
@@ -121,7 +159,7 @@ pub fn store_secret(account: &str, secret: &str) -> Result<()> {
     };
     // SAFETY: Every pointer in `credential` outlives the call.
     let result = unsafe { CredWriteW(&credential, 0) };
-    blob.fill(0);
+    wipe(&mut blob);
     if result.is_err() {
         bail!("Could not save the key in Windows Credential Manager.");
     }
@@ -129,6 +167,9 @@ pub fn store_secret(account: &str, secret: &str) -> Result<()> {
 }
 
 pub fn delete_secret(account: &str) -> Result<()> {
+    if cfg!(test) {
+        bail!("Credential Manager deletes are disabled in tests.");
+    }
     let target = target(account)?;
     // SAFETY: Valid target name.
     match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {

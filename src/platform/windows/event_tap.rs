@@ -141,23 +141,16 @@ impl Drop for InputMonitor {
     }
 }
 
-/// The dictation shortcut is Alt or Windows (with other modifiers) and no key.
-fn modifier_only_menu_binding() -> bool {
-    let binding = crate::app_settings::runtime_hotkeys().dictation;
-    binding.key_code.is_none()
-        && (binding.modifiers.option.is_some() || binding.modifiers.command.is_some())
-}
-
 struct HookThread {
     hook: InputHook,
     keys: KeyState,
     keyboard: Option<HHOOK>,
     mouse: Option<HHOOK>,
-    /// `GetTickCount` at the last event either hook saw.
-    last_event_tick: u32,
-    /// The hooks were reinstalled and have seen nothing since. An elevated
-    /// window in front keeps them silent; reinstalling again would only
-    /// interrupt the listener every check.
+    /// `GetTickCount` at the last event the keyboard hook saw.
+    last_keyboard_event_tick: u32,
+    /// The hooks were reinstalled (or failed to reinstall) and have seen
+    /// nothing since. An elevated window in front keeps them silent;
+    /// reinstalling again would only interrupt the listener every check.
     silenced: bool,
 }
 
@@ -219,7 +212,7 @@ fn run_hooks(hook: InputHook, ready: SyncSender<Result<u32>>) {
             keys: KeyState::default(),
             keyboard: Some(keyboard),
             mouse: Some(mouse),
-            last_event_tick: tick(),
+            last_keyboard_event_tick: tick(),
             silenced: false,
         });
     });
@@ -232,7 +225,7 @@ fn run_hooks(hook: InputHook, ready: SyncSender<Result<u32>>) {
     // SAFETY: Reads this thread's id.
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
     // SAFETY: The message loop that delivers this thread's hooks and timer.
-    while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
+    while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
         if message.message == WM_INPUT {
             check_hooks(message.time);
         }
@@ -244,6 +237,7 @@ fn run_hooks(hook: InputHook, ready: SyncSender<Result<u32>>) {
         // SAFETY: The window was created on this thread.
         let _ = unsafe { DestroyWindow(window) };
     }
+    super::input_state::set_withheld(&[]);
     HOOKS.with(|slot| {
         if let Some(mut thread) = slot.borrow_mut().take() {
             remove_hooks(&mut thread);
@@ -316,7 +310,7 @@ fn check_hooks(key_tick: u32) {
             return None;
         };
         let thread = slot.as_mut()?;
-        let silent_for = key_tick.wrapping_sub(thread.last_event_tick);
+        let silent_for = key_tick.wrapping_sub(thread.last_keyboard_event_tick);
         // A key older than the hooks' last event wraps to a huge value.
         if thread.silenced
             || silent_for < HOOK_SILENCE.as_millis() as u32
@@ -329,7 +323,7 @@ fn check_hooks(key_tick: u32) {
             Ok((keyboard, mouse)) => {
                 thread.keyboard = Some(keyboard);
                 thread.mouse = Some(mouse);
-                thread.last_event_tick = tick();
+                thread.last_keyboard_event_tick = tick();
                 thread.silenced = true;
                 thread.keys = KeyState::default();
                 super::input_state::set_withheld(&[]);
@@ -337,6 +331,9 @@ fn check_hooks(key_tick: u32) {
                 Some(true)
             }
             Err(error) => {
+                thread.last_keyboard_event_tick = tick();
+                thread.silenced = true;
+                super::input_state::set_withheld(&[]);
                 tracing::error!(%error, "could not reinstall the input hooks");
                 Some(false)
             }
@@ -370,7 +367,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         if let Ok(mut slot) = slot.try_borrow_mut()
             && let Some(thread) = slot.as_mut()
         {
-            thread.last_event_tick = tick();
+            thread.last_keyboard_event_tick = tick();
             thread.silenced = false;
         }
     });
@@ -388,6 +385,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
     let capture_at = now
         .checked_sub(hook_delay(tick(), event.time))
         .unwrap_or(now);
+    let dictation_binding = crate::app_settings::runtime_hotkeys().dictation;
     let action = HOOKS.with(|slot| {
         // Never re-entered in practice; if it were, pass the key through.
         let Ok(mut slot) = slot.try_borrow_mut() else {
@@ -396,7 +394,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         let Some(thread) = slot.as_mut() else {
             return Action::Pass;
         };
-        if let Some(flags) = forget_released(&mut thread.keys, key.vk, super::input_state::vk_down)
+        let normalized_vk = super::key_events::normalize_vk(key);
+        if let Some(flags) =
+            forget_released(&mut thread.keys, normalized_vk, super::input_state::vk_down)
         {
             tracing::info!("forgot modifiers released outside the hook");
             thread
@@ -408,7 +408,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         };
         let verdict = thread.hook.observe(input, capture_at, repeat);
         stop_if_disconnected(thread);
-        let action = settle(&mut thread.keys, key, verdict, modifier_only_menu_binding());
+        let action = settle(&mut thread.keys, key, verdict, &dictation_binding);
         super::input_state::set_withheld(&thread.keys.withheld);
         action
     });
@@ -463,30 +463,39 @@ fn replay_masked_release(release: NativeKey) -> bool {
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let message = wparam.0 as u32;
-        HOOKS.with(|slot| {
-            let Ok(mut slot) = slot.try_borrow_mut() else {
-                return;
-            };
-            let Some(thread) = slot.as_mut() else {
-                return;
-            };
-            thread.last_event_tick = tick();
-            thread.silenced = false;
-            match message {
-                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
-                    thread
-                        .hook
-                        .observe(InputEvent::MouseDown, CaptureInstant::now(), false);
-                    stop_if_disconnected(thread);
+        // Skip high-frequency pointer moves before touching TLS.
+        if matches!(
+            message,
+            WM_LBUTTONDOWN
+                | WM_RBUTTONDOWN
+                | WM_MBUTTONDOWN
+                | WM_XBUTTONDOWN
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+        ) {
+            HOOKS.with(|slot| {
+                let Ok(mut slot) = slot.try_borrow_mut() else {
+                    return;
+                };
+                let Some(thread) = slot.as_mut() else {
+                    return;
+                };
+                match message {
+                    WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+                        thread
+                            .hook
+                            .observe(InputEvent::MouseDown, CaptureInstant::now(), false);
+                        stop_if_disconnected(thread);
+                    }
+                    // Scrolling only invalidates Enter-to-submit; never a MouseDown,
+                    // which would wake the listener at the wheel's rate.
+                    WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                        thread.hook.activity.mark_interaction(InputEvent::MouseDown);
+                    }
+                    _ => {}
                 }
-                // Scrolling only invalidates Enter-to-submit; never a MouseDown,
-                // which would wake the listener at the wheel's rate.
-                WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-                    thread.hook.activity.mark_interaction(InputEvent::MouseDown);
-                }
-                _ => {}
-            }
-        });
+            });
+        }
     }
     // SAFETY: Forwarding is always allowed.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

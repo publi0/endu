@@ -1,11 +1,13 @@
 //! Process-wide application services on Windows.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    MB_ICONINFORMATION, MB_OK, MessageBoxW, SPI_GETCLIENTAREAANIMATION,
+    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW, SPI_GETCLIENTAREAANIMATION,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, HSTRING};
@@ -65,19 +67,29 @@ pub fn prioritize_current_thread() {
 pub fn hide_application() {}
 
 pub fn show_about_panel() {
-    let text = format!(
-        "Endu {}\n\nDictation through your speech providers.",
-        env!("CARGO_PKG_VERSION")
-    );
-    // SAFETY: Valid strings; the box is modal to no window.
-    unsafe {
-        MessageBoxW(
-            Some(HWND::default()),
-            &HSTRING::from(text),
-            &HSTRING::from("About Endu"),
-            MB_OK | MB_ICONINFORMATION,
-        );
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    if OPEN.swap(true, Ordering::AcqRel) {
+        return;
     }
+    let _ = std::thread::Builder::new()
+        .name("endu-about".into())
+        .spawn(|| {
+            let text = format!(
+                "Endu {}\n\nDictation through your speech providers.",
+                env!("CARGO_PKG_VERSION")
+            );
+            // SAFETY: Valid strings; runs on a dedicated thread so the GPUI
+            // main loop stays responsive while the dialog is open.
+            unsafe {
+                MessageBoxW(
+                    Some(HWND::default()),
+                    &HSTRING::from(text),
+                    &HSTRING::from("About Endu"),
+                    MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+                );
+            }
+            OPEN.store(false, Ordering::Release);
+        });
 }
 
 /// A GUI-subsystem program has no console; when started from a terminal,

@@ -7,19 +7,20 @@
 //! front, and waits for Shift, Alt and Windows to be released, which would
 //! otherwise turn Ctrl+V into another shortcut.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, bail, eyre};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::{
     CF_BITMAP, CF_DSPBITMAP, CF_DSPENHMETAFILE, CF_DSPMETAFILEPICT, CF_DSPTEXT, CF_ENHMETAFILE,
@@ -30,15 +31,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyExW, SendInput,
     VIRTUAL_KEY,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, HWND_MESSAGE,
+    WINDOW_EX_STYLE, WINDOW_STYLE,
+};
 use windows::core::w;
 
 use super::keyboard::{self, SYNTHETIC_EVENT_MARKER};
-use super::keymap::{VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT};
+use super::keymap::{VK_CONTROL, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT};
 
 /// Caps for the pre-paste clipboard snapshot. Other apps control the
-/// clipboard, so neither its shape nor its size is trusted.
-const MAX_CLIPBOARD_FORMATS: usize = 32;
+/// clipboard, so neither its shape nor its size is trusted. Office apps
+/// commonly place 30–60 formats on the clipboard.
+const MAX_CLIPBOARD_FORMATS: usize = 128;
 const MAX_FORMAT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const CAPTURE_DEADLINE: Duration = Duration::from_millis(400);
@@ -55,15 +60,63 @@ pub struct ClipboardSnapshot {
     formats: Vec<(u32, Vec<u8>)>,
 }
 
+/// Hidden message-only window that owns the clipboard while Endu writes to it.
+/// `EmptyClipboard` after `OpenClipboard(NULL)` leaves the owner unset, which
+/// can make `SetClipboardData` fail or confuse clipboard monitors.
+struct ClipboardOwner(Cell<HWND>);
+
+impl ClipboardOwner {
+    fn window(&self) -> Option<HWND> {
+        let existing = self.0.get();
+        if !existing.is_invalid() {
+            return Some(existing);
+        }
+        // SAFETY: Creates a hidden message-only window owned by this thread.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("EnduClipboard"),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .ok()?;
+        self.0.set(window);
+        Some(window)
+    }
+}
+
+impl Drop for ClipboardOwner {
+    fn drop(&mut self) {
+        let window = self.0.get();
+        if !window.is_invalid() {
+            // SAFETY: Destroys the window created on this thread.
+            let _ = unsafe { DestroyWindow(window) };
+        }
+    }
+}
+
+thread_local! {
+    static CLIPBOARD_OWNER: ClipboardOwner = const { ClipboardOwner(Cell::new(HWND(std::ptr::null_mut()))) };
+}
+
 /// The open clipboard, closed on drop.
 struct OpenedClipboard;
 
 impl OpenedClipboard {
     fn open() -> Result<Self> {
+        let owner = CLIPBOARD_OWNER.with(ClipboardOwner::window);
         for attempt in 0..OPEN_ATTEMPTS {
-            // SAFETY: Opens the clipboard with no owner window: Endu never
-            // renders formats late, so nothing needs to message it.
-            if unsafe { OpenClipboard(None) }.is_ok() {
+            // SAFETY: Opens the clipboard associated with our hidden owner window.
+            if unsafe { OpenClipboard(owner) }.is_ok() {
                 return Ok(Self);
             }
             if attempt + 1 < OPEN_ATTEMPTS {
@@ -131,10 +184,10 @@ fn global_bytes(handle: HANDLE) -> Option<Vec<u8>> {
 
 /// Puts `bytes` on the open clipboard as `format`.
 fn put(format: u32, bytes: &[u8]) -> Result<()> {
-    // SAFETY: A fresh movable block; ownership passes to the clipboard on
-    // success and is freed here on failure.
+    // SAFETY: A fresh zeroed movable block; ownership passes to the clipboard
+    // on success and is freed here on failure.
     unsafe {
-        let global = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1))?;
+        let global = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len().max(1))?;
         let pointer = GlobalLock(global);
         if pointer.is_null() {
             let _ = GlobalFree(Some(global));
@@ -204,9 +257,11 @@ impl Clipboard {
                 continue;
             }
             if formats.len() >= MAX_CLIPBOARD_FORMATS {
-                bail!(
-                    "the clipboard holds more than {MAX_CLIPBOARD_FORMATS} formats; refusing to snapshot it"
+                tracing::warn!(
+                    limit = MAX_CLIPBOARD_FORMATS,
+                    "clipboard holds more formats than the preservation cap; keeping the first set"
                 );
+                break;
             }
             if Instant::now() >= deadline {
                 bail!("clipboard snapshot exceeded its deadline");
@@ -273,9 +328,7 @@ fn key_held(vk: u16) -> bool {
 
 /// The foreground process, as `foreground::Application` identifies it.
 fn foreground_pid() -> Option<i32> {
-    super::foreground::Application::capture()
-        .ok()?
-        .current_process_id()
+    super::foreground::Application::capture().ok()?.pid()
 }
 
 /// Waits for Shift, Alt and Windows to come up, and Ctrl unless
@@ -335,12 +388,12 @@ fn control_chord(vk: u16, control_held: bool, scan: impl Fn(u16) -> u16) -> Vec<
     let input = |vk, flags| key_input(vk, scan(vk), flags);
     let mut inputs = Vec::with_capacity(4);
     if !control_held {
-        inputs.push(input(VK_CONTROL, KEYBD_EVENT_FLAGS(0)));
+        inputs.push(input(VK_LCONTROL, KEYBD_EVENT_FLAGS(0)));
     }
     inputs.push(input(vk, KEYBD_EVENT_FLAGS(0)));
     inputs.push(input(vk, KEYEVENTF_KEYUP));
     if !control_held {
-        inputs.push(input(VK_CONTROL, KEYEVENTF_KEYUP));
+        inputs.push(input(VK_LCONTROL, KEYEVENTF_KEYUP));
     }
     inputs
 }
@@ -351,14 +404,24 @@ fn send(inputs: &[INPUT]) -> Result<()> {
     if sent == inputs.len() {
         return Ok(());
     }
-    // Release only what this post pressed, never a key the user holds.
-    let releases: Vec<INPUT> = inputs[..sent]
-        .iter()
+    // Release only keys this post pressed that have not already been released.
+    let mut still_down: Vec<KEYBDINPUT> = Vec::new();
+    for input in &inputs[..sent] {
         // SAFETY: Every input here is a keyboard input.
-        .filter(|input| unsafe { input.Anonymous.ki.dwFlags }.0 & KEYEVENTF_KEYUP.0 == 0)
-        .map(|input| {
-            // SAFETY: As above.
-            let mut release = unsafe { input.Anonymous.ki };
+        let ki = unsafe { input.Anonymous.ki };
+        if ki.dwFlags.0 & KEYEVENTF_KEYUP.0 == 0 {
+            still_down.push(ki);
+        } else if let Some(index) = still_down
+            .iter()
+            .rposition(|pressed| pressed.wVk == ki.wVk && pressed.wScan == ki.wScan)
+        {
+            still_down.remove(index);
+        }
+    }
+    let releases: Vec<INPUT> = still_down
+        .into_iter()
+        .rev()
+        .map(|mut release| {
             release.dwFlags |= KEYEVENTF_KEYUP;
             INPUT {
                 r#type: INPUT_KEYBOARD,

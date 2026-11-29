@@ -134,9 +134,18 @@ pub fn api_key(provider: Provider, config: &Config) -> Result<String> {
 }
 
 pub(crate) fn unavailable_message(provider: &str) -> String {
-    format!(
-        "macOS did not allow Endu to read the {provider} key. Open Providers and press Test to allow access."
-    )
+    #[cfg(target_os = "windows")]
+    {
+        format!(
+            "Windows Credential Manager did not allow Endu to read the {provider} key. Open Providers and press Test to check access."
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!(
+            "macOS did not allow Endu to read the {provider} key. Open Providers and press Test to allow access."
+        )
+    }
 }
 
 /// Last four characters, for recognising a key without showing it.

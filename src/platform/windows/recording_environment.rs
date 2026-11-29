@@ -2,6 +2,10 @@
 //! volume, pausing media sessions the system media controls know, and a
 //! system-required power request while dictating.
 
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
@@ -15,7 +19,7 @@ use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
 use windows::Win32::System::Threading::{
     POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
 };
-use windows::core::PWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use super::util::{self, wide};
 use crate::volume_fade::{VolumeDevice, VolumeState};
@@ -95,11 +99,13 @@ impl OutputVolume {
     }
 
     fn endpoint(&self) -> Option<IAudioEndpointVolume> {
-        let device = default_render_device()?;
-        if device_id(&device).as_deref() != Some(self.id.as_str()) {
-            return None;
-        }
-        // SAFETY: A valid device; activates its volume interface.
+        util::ensure_com();
+        let id = wide(&self.id);
+        // SAFETY: Opens the remembered endpoint directly by ID so a mid-clip
+        // default-output switch still restores this device's volume.
+        let enumerator: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
+        let device = unsafe { enumerator.GetDevice(PCWSTR(id.as_ptr())) }.ok()?;
         unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }.ok()
     }
 }
@@ -153,6 +159,46 @@ impl PausedMedia {
     }
 }
 
+/// Bounds WinRT SMTC IPC waits so a stalled media app never hangs the
+/// recording-environment worker or shutdown.
+const SMTC_TIMEOUT: Duration = Duration::from_millis(1500);
+const SMTC_WAIT_SLICE: Duration = Duration::from_millis(50);
+
+fn wait_async<T: windows::core::RuntimeType>(
+    operation: windows_future::IAsyncOperation<T>,
+) -> Option<T> {
+    let signal = Arc::new((Mutex::new(false), Condvar::new()));
+    let notify = Arc::clone(&signal);
+    let handler = windows_future::AsyncOperationCompletedHandler::new(move |_, _| {
+        let (done, cvar) = &*notify;
+        *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_one();
+        Ok(())
+    });
+    if operation.SetCompleted(&handler).is_err() {
+        return None;
+    }
+    let deadline = Instant::now() + SMTC_TIMEOUT;
+    let (done, cvar) = &*signal;
+    let mut guard = done.lock().unwrap_or_else(|e| e.into_inner());
+    while !*guard {
+        if crate::SHUTDOWN.load(Ordering::Relaxed) {
+            let _ = operation.Cancel();
+            return None;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            let _ = operation.Cancel();
+            tracing::debug!("SMTC async operation timed out");
+            return None;
+        };
+        let (next, _) = cvar
+            .wait_timeout(guard, remaining.min(SMTC_WAIT_SLICE))
+            .unwrap_or_else(|e| e.into_inner());
+        guard = next;
+    }
+    operation.GetResults().ok()
+}
+
 mod sessions {
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession,
@@ -160,12 +206,13 @@ mod sessions {
         GlobalSystemMediaTransportControlsSessionPlaybackStatus,
     };
 
-    use super::util;
+    use super::{util, wait_async};
 
-    pub(super) fn all() -> windows::core::Result<Vec<GlobalSystemMediaTransportControlsSession>> {
+    pub(super) fn all() -> Option<Vec<GlobalSystemMediaTransportControlsSession>> {
         util::ensure_com();
-        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
-        Ok(manager.GetSessions()?.into_iter().collect())
+        let operation = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().ok()?;
+        let manager = wait_async(operation)?;
+        Some(manager.GetSessions().ok()?.into_iter().collect())
     }
 
     pub(super) fn status(
@@ -190,12 +237,9 @@ mod sessions {
 /// that were already paused stay out, so resuming never starts something
 /// the user had stopped.
 pub fn pause_media() -> PausedMedia {
-    let sessions = match sessions::all() {
-        Ok(sessions) => sessions,
-        Err(error) => {
-            tracing::debug!(%error, "media sessions are unavailable");
-            return PausedMedia::default();
-        }
+    let Some(sessions) = sessions::all() else {
+        tracing::debug!("media sessions are unavailable");
+        return PausedMedia::default();
     };
     let paused = sessions
         .into_iter()
@@ -203,7 +247,8 @@ pub fn pause_media() -> PausedMedia {
         .filter(|session| {
             session
                 .TryPauseAsync()
-                .and_then(|operation| operation.join())
+                .ok()
+                .and_then(wait_async)
                 .unwrap_or(false)
         })
         .collect();
@@ -219,8 +264,8 @@ pub fn resume_media(paused: &PausedMedia) {
         .iter()
         .filter(|session| sessions::is_paused(session))
     {
-        let _ = session
-            .TryPlayAsync()
-            .and_then(|operation| operation.join());
+        if let Ok(operation) = session.TryPlayAsync() {
+            let _ = wait_async(operation);
+        }
     }
 }

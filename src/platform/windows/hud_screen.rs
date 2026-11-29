@@ -12,7 +12,7 @@ use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
     QueryDisplayConfig,
 };
-use windows::Win32::Foundation::{LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
@@ -147,27 +147,38 @@ pub fn monitors() -> Vec<MonitorChoice> {
 /// built-in display.
 fn friendly_names() -> HashMap<String, String> {
     let mut names = HashMap::new();
-    let (mut path_count, mut mode_count) = (0u32, 0u32);
-    // SAFETY: Sizes, then fills, buffers of the sizes reported; each device
-    // request carries its own size in its header.
+    let mut paths = Vec::new();
+    let mut path_count = 0u32;
+    // SAFETY: Sizes, then fills, buffers of the sizes reported; retries if
+    // the display topology changed between the two calls.
     unsafe {
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-            .is_err()
-        {
-            return names;
+        let mut queried = false;
+        for _ in 0..3 {
+            let mut mode_count = 0u32;
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+                .is_err()
+            {
+                return names;
+            }
+            paths.resize(path_count as usize, DISPLAYCONFIG_PATH_INFO::default());
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+            let status = QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut path_count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                None,
+            );
+            if status.is_ok() {
+                queried = true;
+                break;
+            }
+            if status != ERROR_INSUFFICIENT_BUFFER {
+                return names;
+            }
         }
-        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-        if QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        )
-        .is_err()
-        {
+        if !queried {
             return names;
         }
         for path in &paths[..path_count as usize] {

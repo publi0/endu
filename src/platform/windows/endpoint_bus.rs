@@ -29,9 +29,8 @@ pub fn classify(adapter: &str) -> Bus {
     match enumerator {
         "bthenum" | "bthhfenum" | "bthledevice" | "bthle" => Bus::Bluetooth,
         "root" | "swd" | "sw" => Bus::Virtual,
-        "hdaudio" | "intelaudio" | "acpi" | "pci" | "amdaudio" | "sndwire" | "soundwire" => {
-            Bus::Internal
-        }
+        "hdaudio" | "intelaudio" | "acpi" | "acp" | "acpaudio" | "pci" | "amdaudio" | "sndwire"
+        | "soundwire" => Bus::Internal,
         _ => Bus::External,
     }
 }
@@ -49,6 +48,10 @@ mod tests {
             ),
             (
                 r"{2}.\\?\INTELAUDIO#DSP&VEN_8086&DEV_A0C8#5&2#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\micarray1",
+                Bus::Internal,
+            ),
+            (
+                r"{2}.\\?\ACP#DEVTYPE_0001&DEVREV_0001&VEN_1022#5&3#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\micarray",
                 Bus::Internal,
             ),
             (

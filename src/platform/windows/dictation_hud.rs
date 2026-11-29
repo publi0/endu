@@ -163,20 +163,24 @@ impl Hud {
             self.place();
         }
         let (frame, keep_rendering) = self.model.step_frame(Instant::now());
+        if !keep_rendering && !self.model.should_be_active() {
+            self.active = false;
+            self.clear_hover();
+            self.overlay.hide();
+            return;
+        }
         let (width, height) = self.size;
-        let notice = self.notice_mask(width, height);
+        let notice = self.prepare_notice_mask(width, height);
         let Some(pixels) = self.overlay.frame(width, height) else {
             return;
         };
         hud_paint::paint(&frame, width, height, pixels);
-        if let Some((mask, ink, alpha)) = notice {
-            composite_mask(pixels, width, &mask, width, (0, 0), ink, alpha);
+        if let Some((ink, alpha)) = notice
+            && let Some((_, mask)) = &self.notice
+        {
+            composite_mask(pixels, width, mask, width, (0, 0), ink, alpha);
         }
         self.overlay.present(self.position.0, self.position.1);
-        if !keep_rendering && !self.model.should_be_active() {
-            self.active = false;
-            self.overlay.hide();
-        }
     }
 
     /// Reveals the stop button under the pointer while a transcription can
@@ -190,14 +194,18 @@ impl Hud {
             return;
         }
         let pixels = (self.model.scale * self.model.size_factor).max(0.01);
+        if let Some(release_point) = self.overlay.take_release() {
+            let (rx, ry) = capsule_point(release_point, self.position, self.size, pixels);
+            let (_, released_over_cancel) = hit_test_processing_pill(rx, ry, self.hovered);
+            if released_over_cancel {
+                self.clear_hover();
+                tracing::info!("HUD stop button pressed");
+                (self.on_cancel)();
+                return;
+            }
+        }
         let (x, y) = capsule_point(pointer, self.position, self.size, pixels);
         let (hovered, over_cancel) = hit_test_processing_pill(x, y, self.hovered);
-        if self.overlay.take_release() && over_cancel {
-            self.clear_hover();
-            tracing::info!("HUD stop button pressed");
-            (self.on_cancel)();
-            return;
-        }
         let pressed = self.overlay.is_pressed();
         self.hovered = hovered || pressed;
         self.model
@@ -213,17 +221,15 @@ impl Hud {
         self.overlay.set_accepts_clicks(false);
     }
 
-    /// The written notice ("No audio") over the capsule, as a mask, its ink
-    /// and its opacity.
-    fn notice_mask(&mut self, width: usize, height: usize) -> Option<(Vec<u8>, [f32; 3], f32)> {
+    /// Prepares the cached written notice ("No audio") mask over the capsule,
+    /// returning its ink and opacity when visible.
+    fn prepare_notice_mask(&mut self, width: usize, height: usize) -> Option<([f32; 3], f32)> {
         let (code, alpha) = self.model.notice_state(Instant::now());
         if code == 0 || alpha <= 0.0 {
             return None;
         }
         let preferences = crate::hud_settings::current();
-        let dark = preferences
-            .appearance
-            .is_dark(super::appearance::system_is_dark());
+        let dark = preferences.appearance.is_dark(self.model.system_dark);
         let ink = if dark {
             [0.86, 0.86, 0.86]
         } else {
@@ -257,8 +263,7 @@ impl Hud {
             );
             self.notice = Some((key, mask));
         }
-        let (_, mask) = self.notice.as_ref()?;
-        Some((mask.clone(), ink, alpha))
+        Some((ink, alpha))
     }
 }
 

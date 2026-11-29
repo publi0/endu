@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
@@ -26,7 +26,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, EVENT_SYSTEM_FOREGROUND, FindWindowW, GetClassNameW, GetCursorPos,
+    DestroyMenu, DestroyWindow, EVENT_SYSTEM_FOREGROUND, FindWindowW, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetWindowThreadProcessId, HICON, HMENU, ICONINFO, MENU_ITEM_FLAGS,
     MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
@@ -62,6 +62,8 @@ struct Tray {
     drawn_for: (usize, bool),
     /// Explorer broadcasts this when the taskbar is recreated.
     taskbar_created: u32,
+    /// Tracks the last non-shell foreground window for Paste Last.
+    foreground_hook: HWINEVENTHOOK,
 }
 
 thread_local! {
@@ -359,7 +361,13 @@ unsafe extern "system" fn tray_window(
         let event = (lparam.0 as u32) & 0xFFFF;
         match event {
             NIN_SELECT | NIN_KEYSELECT => send(StatusItemAction::OpenSettings),
-            WM_CONTEXTMENU => show_menu(window),
+            WM_CONTEXTMENU => {
+                let anchor = POINT {
+                    x: i32::from((wparam.0 & 0xFFFF) as i16),
+                    y: i32::from(((wparam.0 >> 16) & 0xFFFF) as i16),
+                };
+                show_menu(window, (anchor.x != 0 || anchor.y != 0).then_some(anchor));
+            }
             _ => {}
         }
         return LRESULT(0);
@@ -388,8 +396,8 @@ unsafe extern "system" fn tray_window(
                 && let Some(tray) = tray.as_mut()
             {
                 add_icon(tray);
-                // A new taskbar may sit at another scale.
-                if tray.drawn_for.0 != icon_size() {
+                // A new taskbar may sit at another scale or theme.
+                if tray.drawn_for != (icon_size(), dark_taskbar()) {
                     refresh_icon(tray);
                 }
             }
@@ -448,7 +456,15 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     // SAFETY: Registers (or looks up) Explorer's broadcast message.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let (actions, receiver) = sync_channel(16);
-    let mut tray = Tray {
+    let size = icon_size();
+    let dark = dark_taskbar();
+    let Some(icon) = create_icon(size, &glyph::render(size, dark, Badge::None)) else {
+        // SAFETY: Destroys the window created above before returning the error.
+        let _ = unsafe { DestroyWindow(window) };
+        return Err(eyre!("could not draw the tray icon"));
+    };
+    let foreground_hook = watch_foreground();
+    let tray = Tray {
         window,
         actions,
         activity: IconActivity::default(),
@@ -457,20 +473,16 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
         update_version: None,
         history: None,
         recovery: None,
-        icon: HICON::default(),
-        drawn_for: (0, true),
+        icon,
+        drawn_for: (size, dark),
         taskbar_created,
+        foreground_hook,
     };
-    let size = icon_size();
-    tray.icon = create_icon(size, &glyph::render(size, true, Badge::None))
-        .ok_or_else(|| eyre!("could not draw the tray icon"))?;
-    watch_foreground();
     // Started at sign-in, the taskbar may not exist yet; the icon is added
     // again when Explorer announces it.
     if !add_icon(&tray) {
         tracing::warn!("the taskbar refused the tray icon; waiting for it to start");
     }
-    refresh_icon(&mut tray);
     TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
     Ok(receiver)
 }
@@ -581,7 +593,6 @@ fn attach(menu: HMENU, child: HMENU, title: &str) {
 
 /// The rows the macOS menu offers, read now.
 fn build_menu(builder: &mut MenuBuilder) -> Option<HMENU> {
-    let menu = submenu()?;
     let (phase, ready_to_paste, update_version, history, recovery) = TRAY.with(|tray| {
         let tray = tray.try_borrow().ok()?;
         let tray = tray.as_ref()?;
@@ -593,6 +604,7 @@ fn build_menu(builder: &mut MenuBuilder) -> Option<HMENU> {
             tray.recovery.clone(),
         ))
     })?;
+    let menu = submenu()?;
     let permissions_missing =
         !crate::onboarding::permission_warnings(crate::onboarding::status_with_api_key(true))
             .is_empty();
@@ -777,13 +789,13 @@ unsafe extern "system" fn foreground_changed(
 
 /// Follows the foreground window from the UI thread, whose loop delivers
 /// out-of-context WinEvents.
-fn watch_foreground() {
+fn watch_foreground() -> HWINEVENTHOOK {
     // SAFETY: Reads the current foreground window.
     let current = unsafe { GetForegroundWindow() };
     if !current.is_invalid() && !is_shell_or_endu(current) {
         LAST_APP_WINDOW.store(current.0 as isize, std::sync::atomic::Ordering::Relaxed);
     }
-    // SAFETY: An out-of-context hook kept for the rest of the process.
+    // SAFETY: An out-of-context hook released in `Tray::drop`.
     let hook = unsafe {
         SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -798,11 +810,25 @@ fn watch_foreground() {
     if hook.is_invalid() {
         tracing::warn!("could not follow the foreground window for the tray menu");
     }
+    hook
 }
 
-fn show_menu(window: HWND) {
-    // The app the user was in gets the focus back before an action runs, so
-    // Paste Last captures it rather than the taskbar or Endu.
+fn restores_previous_foreground(action: Option<&StatusItemAction>) -> bool {
+    matches!(
+        action,
+        None | Some(
+            StatusItemAction::PasteLast
+                | StatusItemAction::SetLanguage(_)
+                | StatusItemAction::SetMicrophone(_)
+                | StatusItemAction::CopyRecentHistory(_)
+        )
+    )
+}
+
+fn show_menu(window: HWND, anchor: Option<POINT>) {
+    // The app the user was in gets the focus back when the menu is dismissed
+    // or runs a non-window action (such as Paste Last), while window-opening
+    // actions keep Endu's foreground privilege so Settings comes to the front.
     // SAFETY: Reads the foreground window.
     let front = unsafe { GetForegroundWindow() };
     let previous = if !front.is_invalid() && !is_shell_or_endu(front) {
@@ -816,9 +842,12 @@ fn show_menu(window: HWND) {
     let Some(menu) = build_menu(&mut builder) else {
         return;
     };
-    let mut point = POINT::default();
-    // SAFETY: Writes the cursor position.
-    let _ = unsafe { GetCursorPos(&mut point) };
+    let point = anchor.unwrap_or_else(|| {
+        let mut cursor = POINT::default();
+        // SAFETY: Writes the cursor position.
+        let _ = unsafe { GetCursorPos(&mut cursor) };
+        cursor
+    });
     // SAFETY: The documented sequence for a notification-area menu: own the
     // foreground while it is open, then post a null message so it closes
     // when the user clicks elsewhere.
@@ -836,14 +865,14 @@ fn show_menu(window: HWND) {
         let _ = DestroyMenu(menu);
         chosen.0 as usize
     };
-    if !previous.is_invalid() && previous != window {
+    let action = chosen
+        .checked_sub(1)
+        .and_then(|index| builder.actions.get(index));
+    if restores_previous_foreground(action) && !previous.is_invalid() && previous != window {
         // SAFETY: Endu owns the foreground now, so it may hand it back.
         let _ = unsafe { SetForegroundWindow(previous) };
     }
-    if let Some(action) = chosen
-        .checked_sub(1)
-        .and_then(|index| builder.actions.get(index))
-    {
+    if let Some(action) = action {
         send(action.clone());
     }
 }
@@ -851,11 +880,18 @@ fn show_menu(window: HWND) {
 impl Drop for Tray {
     fn drop(&mut self) {
         let data = notify_data(self.window);
-        // SAFETY: Removes this window's icon and frees the drawn icon.
+        // SAFETY: Removes this window's icon, unhooks the foreground watcher
+        // and frees the drawn icon and hidden message window.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+            if !self.foreground_hook.is_invalid() {
+                let _ = UnhookWinEvent(self.foreground_hook);
+            }
             if !self.icon.is_invalid() {
                 let _ = DestroyIcon(self.icon);
+            }
+            if !self.window.is_invalid() {
+                let _ = DestroyWindow(self.window);
             }
         }
     }

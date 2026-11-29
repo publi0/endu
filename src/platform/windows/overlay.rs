@@ -11,18 +11,19 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
     DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, FF_DONTCARE, GdiFlush, HBITMAP, HDC, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DT_WORD_ELLIPSIS, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, FF_DONTCARE, GdiFlush,
+    HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA, GetWindowLongPtrW,
-    IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA, GetMessagePos,
+    GetWindowLongPtrW, HWND_TOPMOST, IDC_HAND, IsWindowVisible, KillTimer, LoadCursorW,
+    MA_NOACTIVATE, RegisterClassW, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -98,7 +99,16 @@ const HIDE_TIMER: usize = 1;
 #[derive(Default)]
 struct Input {
     pressed: Cell<bool>,
-    released: Cell<bool>,
+    released: Cell<Option<POINT>>,
+}
+
+fn message_point() -> POINT {
+    // SAFETY: Returns the cursor screen coordinates for the last retrieved message.
+    let packed = unsafe { GetMessagePos() };
+    POINT {
+        x: i32::from((packed & 0xFFFF) as i16),
+        y: i32::from(((packed >> 16) & 0xFFFF) as i16),
+    }
 }
 
 unsafe extern "system" fn overlay_window(
@@ -122,7 +132,7 @@ unsafe extern "system" fn overlay_window(
         }
         (WM_LBUTTONUP, Some(input)) => {
             if input.pressed.replace(false) {
-                input.released.set(true);
+                input.released.set(Some(message_point()));
             }
             // SAFETY: Releases the capture taken on press.
             let _ = unsafe { ReleaseCapture() };
@@ -160,8 +170,8 @@ impl Overlay {
             lpfnWndProc: Some(overlay_window),
             hInstance: instance.into(),
             lpszClassName: w!("EnduOverlay"),
-            // SAFETY: A shared system cursor.
-            hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
+            // SAFETY: A shared system cursor (clickable only over the stop button).
+            hCursor: unsafe { LoadCursorW(None, IDC_HAND) }.unwrap_or_default(),
             ..Default::default()
         };
         // SAFETY: Registering twice fails harmlessly.
@@ -227,12 +237,15 @@ impl Overlay {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+            if !accepts && GetCapture() == self.window {
+                let _ = ReleaseCapture();
+            }
         }
         if !accepts {
             self.input.pressed.set(false);
-            self.input.released.set(false);
+            self.input.released.set(None);
         }
     }
 
@@ -241,9 +254,10 @@ impl Overlay {
         self.input.pressed.get()
     }
 
-    /// The left button went up after a press on the overlay, once.
-    pub fn take_release(&self) -> bool {
-        self.input.released.replace(false)
+    /// The screen coordinates where the left button went up after a press on
+    /// the overlay, once.
+    pub fn take_release(&self) -> Option<POINT> {
+        self.input.released.replace(None)
     }
 
     /// The pixel buffer for a `width` × `height` frame, cleared.
@@ -292,7 +306,15 @@ impl Overlay {
                 ULW_ALPHA,
             );
             if !IsWindowVisible(self.window).as_bool() {
-                let _ = ShowWindow(self.window, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    self.window,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
             }
         }
     }
@@ -366,7 +388,7 @@ pub fn text_mask(
     };
     let format = match layout {
         TextLayout::Line => DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        TextLayout::Wrapped => DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
+        TextLayout::Wrapped => DT_CENTER | DT_WORDBREAK | DT_WORD_ELLIPSIS | DT_NOPREFIX,
     };
     // SAFETY: A font and text drawn into this surface's DC, then released.
     unsafe {
