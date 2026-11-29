@@ -29,8 +29,8 @@ use objc2_quartz_core::CALayer;
 use crate::dictation_indicator::DictationIndicatorEvent;
 use crate::hud_model::{
     CANCEL_BUTTON_HIT_HALF_Y, CANCEL_BUTTON_HIT_LEFT, CANCEL_BUTTON_HIT_RIGHT, CAPSULE_HEIGHT,
-    CAPSULE_WIDTH, HOVER_CAPSULE_WIDTH, HudFrame as Uniforms, HudModel, HudNotice, WINDOW_HEIGHT,
-    WINDOW_WIDTH,
+    HudFrame as Uniforms, HudModel, HudNotice, WINDOW_HEIGHT, WINDOW_WIDTH,
+    hit_test_processing_pill,
 };
 
 /// Converts a point in window or screen space relative to `frame` into the
@@ -42,25 +42,6 @@ fn pointer_in_capsule_space(frame: NSRect, pointer: NSPoint, size_factor: f32) -
     let x = ((pointer.x - center_x) / scale) as f32;
     let y = ((center_y - pointer.y) / scale) as f32;
     (x, y)
-}
-
-/// Returns `(pill_hovered, cancel_button_hovered)` for a pointer in capsule
-/// coordinates while the HUD is in `Phase::Transcribing`. Hysteresis keeps the
-/// pill steady once it widens to reveal the stop button.
-fn hit_test_processing_pill(x: f32, y: f32, was_hovered: bool) -> (bool, bool) {
-    if !x.is_finite() || !y.is_finite() {
-        return (false, false);
-    }
-    let (half_x, half_y) = if was_hovered {
-        (HOVER_CAPSULE_WIDTH * 0.5 + 6.0, CAPSULE_HEIGHT * 0.5 + 6.0)
-    } else {
-        (CAPSULE_WIDTH * 0.5 + 4.0, CAPSULE_HEIGHT * 0.5 + 4.0)
-    };
-    let pill_hovered = x.abs() <= half_x && y.abs() <= half_y;
-    let button_hovered = pill_hovered
-        && (CANCEL_BUTTON_HIT_LEFT..=CANCEL_BUTTON_HIT_RIGHT).contains(&x)
-        && y.abs() <= CANCEL_BUTTON_HIT_HALF_Y;
-    (pill_hovered, button_hovered)
 }
 
 fn cancel_button_view_rect(bounds: NSRect, size_factor: f32) -> NSRect {

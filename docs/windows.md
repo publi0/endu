@@ -23,6 +23,21 @@ Logs: `%LOCALAPPDATA%\Endu\logs\process.log` and `live.ndjson`.
 Release builds have no console; run `target\release\voice-control.exe --help`
 from a terminal to see command-line output.
 
+## Package, install and update
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
+# target\app\Endu-X.Y.Z-windows-x64.zip (Endu.exe and install-windows.ps1)
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Archive target\app\Endu-X.Y.Z-windows-x64.zip
+```
+
+The installer puts `Endu.exe` in `%LOCALAPPDATA%\Programs\Endu` with a Start
+menu shortcut, without administrator rights. Over a running Endu it renames
+the old executable to `Endu.exe.old` and installs beside it; Endu notices the
+newer file version within a minute and offers Restart to Update, as on macOS
+after `brew upgrade`. The release workflow does not build Windows yet: add
+that job once this checklist passes.
+
 ## What to check, in order
 
 1. **Start-up**: the window opens, the tray icon appears (left click opens
@@ -41,20 +56,29 @@ from a terminal to see command-line output.
 6. **Enter-to-submit**, **Escape cancel**, **Recording audio behaviour**
    (lower volume, pause media in Spotify or a browser), **Launch at Login**
    (Settings ▸ Apps ▸ Startup lists Endu).
-7. **HUD**: palettes, sizes, top/bottom, fixed monitor, "No audio" notice;
-   the paste notice when focus changes during transcription.
-8. **Sleep, lock and UAC**: lock the screen mid-recording and come back;
-   the shortcut still works (the hook check reinstalls removed hooks).
+7. **HUD**: palettes, sizes, top/bottom, fixed monitor (names as in Windows
+   Settings), "No audio" notice; while transcribing, hovering the capsule
+   shows the stop button and clicking it stops the job without taking focus;
+   the paste notice when focus changes during transcription, gone after 5 s.
+8. **Uploads**: `process.log` shows Opus uploads to providers that accept
+   them (Deepgram, ElevenLabs and others), not WAV.
+9. **Microphones**: with a Bluetooth headset as the default input, automatic
+   selection prefers the built-in microphone; on a laptop, closing the lid
+   (with an external display) passes over the built-in microphone.
+10. **Tray**: the icon is sharp at 125–200 % scale and follows a scale or
+    taskbar theme change.
+11. **Sleep, lock and UAC**: lock the screen mid-recording and come back;
+    the shortcut still works (the hook check reinstalls removed hooks).
+12. **Update**: install an older package, then a newer one over the running
+    app; Restart to Update starts the new version and removes `Endu.exe.old`.
 
 ## Known gaps
 
-- Opus encoding is macOS-only; Windows uploads WAV.
-- The HUD's hover stop button is not offered (the overlay is click-through).
-- No lid handling, update check or Windows release packaging yet.
+- No Windows job in the release workflow and no code signing: SmartScreen
+  warns on the first run of a downloaded package.
 - An elevated (administrator) window cannot receive Endu's paste or keys
-  unless Endu also runs elevated.
-- The hook check wakes every 10 s to notice hooks Windows removed.
-- Shortcut times come from the counter when the hook runs, not from the
-  event's own time; a stalled hook shifts boundaries slightly.
-- Monitor names in the HUD settings are whatever the driver reports
-  (often "Generic PnP Monitor").
+  unless Endu also runs elevated; typing in one may count as missed input
+  once (the hook check reinstalls the hooks).
+- The HUD stop button has no tooltip.
+- The shortcut boundary uses the key's own time only when the hook ran
+  more than 32 ms late; below that the tick is too coarse to help.

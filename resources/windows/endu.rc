@@ -1,5 +1,33 @@
-// Windows resources for endu.exe; GPUI embeds the manifest (per-monitor DPI
+// Windows resources for Endu.exe; GPUI embeds the manifest (per-monitor DPI
 // awareness, common controls 6). endu.ico is app/icon.svg rendered with
 // `magick -background none -density 384 app/icon.svg
 //   -define icon:auto-resize=256,64,48,40,32,24,20,16 endu.ico`.
+// build.rs defines ENDU_MAJOR, ENDU_MINOR and ENDU_PATCH from Cargo.toml;
+// the update check compares the installed file's version with its own.
 1 ICON "endu.ico"
+
+1 VERSIONINFO
+FILEVERSION ENDU_MAJOR,ENDU_MINOR,ENDU_PATCH,0
+PRODUCTVERSION ENDU_MAJOR,ENDU_MINOR,ENDU_PATCH,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Endu"
+            VALUE "FileDescription", "Endu"
+            VALUE "InternalName", "endu"
+            VALUE "OriginalFilename", "Endu.exe"
+            VALUE "ProductName", "Endu"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

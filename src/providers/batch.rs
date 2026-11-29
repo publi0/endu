@@ -3468,7 +3468,6 @@ mod tests {
         assert!(!opus_refused("deepgram::nova-3"));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn opus_rejected_by_one_model_still_reaches_the_next_provider() {
         use_encoder(false);

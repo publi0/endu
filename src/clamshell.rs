@@ -1,8 +1,9 @@
-//! A MacBook's lid state, for microphone selection.
+//! A laptop's lid state, for microphone selection.
 //!
-//! With the lid closed the internal microphone is switched off in hardware,
-//! yet CoreAudio still lists it, often as the default input, so capturing
-//! from it records silence. A microphone in the headphone jack stays on.
+//! With a MacBook's lid closed the internal microphone is switched off in
+//! hardware, yet CoreAudio still lists it, often as the default input, so
+//! capturing from it records silence; on Windows laptops it is switched off
+//! or muffled under the lid. A microphone in the headphone jack stays on.
 //!
 //! The platform reads the state whenever an input is resolved, never on the
 //! capture or shortcut threads, and calls [`notify_change`] when the lid

@@ -1,7 +1,8 @@
 //! A brief, click-through notice for a result kept after the destination
-//! changed, beside the HUD's edge, as on macOS.
+//! changed, beside the HUD's edge, as on macOS. It is static, so it hides
+//! itself on a window timer and never keeps the UI loop turning.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::hud_screen;
 use super::overlay::{Overlay, TextLayout, composite_mask, text_mask};
@@ -44,7 +45,6 @@ fn paste_last_shortcut() -> Option<String> {
 
 pub struct PasteNotice {
     overlay: Overlay,
-    until: Option<Instant>,
     copy: (&'static str, String),
 }
 
@@ -54,15 +54,14 @@ impl PasteNotice {
             Overlay::new("Endu — dictation ready").map_err(|_| "could not create the notice")?;
         Ok(Self {
             overlay,
-            until: None,
             copy: notice_copy(false, None),
         })
     }
 
     pub fn show(&mut self, copied_to_clipboard: bool) {
         self.copy = notice_copy(copied_to_clipboard, paste_last_shortcut().as_deref());
-        self.until = Some(Instant::now() + SHOWN_FOR);
         self.draw();
+        self.overlay.hide_after(SHOWN_FOR);
     }
 
     fn draw(&mut self) {
@@ -129,19 +128,15 @@ impl PasteNotice {
     }
 
     pub fn hide(&mut self) {
-        self.until = None;
         self.overlay.hide();
     }
 
+    /// Always: the window timer hides the notice.
     pub fn is_at_rest(&self) -> bool {
-        self.until.is_none()
+        true
     }
 
-    pub fn maintain(&mut self) {
-        if self.until.is_some_and(|until| Instant::now() >= until) {
-            self.hide();
-        }
-    }
+    pub fn maintain(&mut self) {}
 }
 
 /// The dark rounded panel, premultiplied, with antialiased corners.

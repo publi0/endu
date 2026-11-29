@@ -1,6 +1,17 @@
 //! The monitor the HUD and the paste notice appear on, by the HUD's screen
 //! preference. Reads geometry only.
 
+use std::collections::HashMap;
+
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+    QueryDisplayConfig,
+};
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
@@ -120,13 +131,88 @@ fn identity(monitor: &Monitor) -> (MonitorId, String) {
 }
 
 pub fn monitors() -> Vec<MonitorChoice> {
+    let names = friendly_names();
     all_monitors()
         .iter()
         .map(|monitor| {
-            let (id, name) = identity(monitor);
+            let (id, fallback) = identity(monitor);
+            let name = names.get(&monitor.device).cloned().unwrap_or(fallback);
             MonitorChoice { id, name }
         })
         .collect()
+}
+
+/// The names Windows Settings shows, from each display's EDID, by adapter
+/// output (`\\.\DISPLAY1`). A laptop panel often has none and reads as the
+/// built-in display.
+fn friendly_names() -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    let (mut path_count, mut mode_count) = (0u32, 0u32);
+    // SAFETY: Sizes, then fills, buffers of the sizes reported; each device
+    // request carries its own size in its header.
+    unsafe {
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+            .is_err()
+        {
+            return names;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+        .is_err()
+        {
+            return names;
+        }
+        for path in &paths[..path_count as usize] {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: path.sourceInfo.adapterId,
+                    id: path.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                    size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+                    adapterId: path.targetInfo.adapterId,
+                    id: path.targetInfo.id,
+                },
+                ..Default::default()
+            };
+            if DisplayConfigGetDeviceInfo(&mut source.header) != 0
+                || DisplayConfigGetDeviceInfo(&mut target.header) != 0
+            {
+                continue;
+            }
+            let name = from_wide(&target.monitorFriendlyDeviceName);
+            let built_in = [
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS,
+                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+            ]
+            .contains(&target.outputTechnology);
+            let name = if built_in {
+                crate::i18n::t("Built-in display").to_owned()
+            } else if name.is_empty() {
+                continue;
+            } else {
+                name
+            };
+            names.insert(from_wide(&source.viewGdiDeviceName), name);
+        }
+    }
+    names
 }
 
 fn scale_of(monitor: HMONITOR) -> f32 {

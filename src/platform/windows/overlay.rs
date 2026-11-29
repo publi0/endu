@@ -1,6 +1,9 @@
 //! Click-through overlays on Windows: a layered, topmost, non-activating
 //! tool window that shows premultiplied BGRA pixels, and text drawn with GDI
-//! as a coverage mask to composite into them.
+//! as a coverage mask to composite into them. An overlay can take clicks
+//! for a moment (the HUD's stop button) without ever activating.
+
+use std::cell::Cell;
 
 use color_eyre::eyre::{Result, eyre};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
@@ -12,10 +15,14 @@ use windows::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE,
-    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA, GetWindowLongPtrW,
+    IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -84,13 +91,55 @@ impl Drop for Surface {
     }
 }
 
+/// The timer that hides an overlay on its own (`Overlay::hide_after`).
+const HIDE_TIMER: usize = 1;
+
+/// The left button as the overlay saw it while it took clicks.
+#[derive(Default)]
+struct Input {
+    pressed: Cell<bool>,
+    released: Cell<bool>,
+}
+
 unsafe extern "system" fn overlay_window(
     window: HWND,
     message: u32,
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    // SAFETY: Default handling; overlays react to nothing.
+    use windows::Win32::Foundation::LRESULT;
+    // SAFETY: The user data is the owning overlay's `Input`, cleared before
+    // the overlay frees it; messages arrive on that overlay's thread.
+    let input = unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const Input).as_ref() };
+    match (message, input) {
+        // A click never takes focus from the app being dictated into.
+        (WM_MOUSEACTIVATE, _) => return LRESULT(MA_NOACTIVATE as isize),
+        (WM_LBUTTONDOWN, Some(input)) => {
+            input.pressed.set(true);
+            // SAFETY: Keeps the release even if the pointer leaves.
+            unsafe { SetCapture(window) };
+            return LRESULT(0);
+        }
+        (WM_LBUTTONUP, Some(input)) => {
+            if input.pressed.replace(false) {
+                input.released.set(true);
+            }
+            // SAFETY: Releases the capture taken on press.
+            let _ = unsafe { ReleaseCapture() };
+            return LRESULT(0);
+        }
+        (WM_CAPTURECHANGED, Some(input)) => input.pressed.set(false),
+        (WM_TIMER, _) if wparam.0 == HIDE_TIMER => {
+            // SAFETY: This window's own timer and visibility.
+            unsafe {
+                let _ = KillTimer(Some(window), HIDE_TIMER);
+                let _ = ShowWindow(window, SW_HIDE);
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    // SAFETY: Default handling for everything else.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
@@ -98,7 +147,8 @@ unsafe extern "system" fn overlay_window(
 pub struct Overlay {
     window: HWND,
     surface: Option<Surface>,
-    shown: bool,
+    accepts_clicks: bool,
+    input: Box<Input>,
 }
 
 impl Overlay {
@@ -110,6 +160,8 @@ impl Overlay {
             lpfnWndProc: Some(overlay_window),
             hInstance: instance.into(),
             lpszClassName: w!("EnduOverlay"),
+            // SAFETY: A shared system cursor.
+            hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
             ..Default::default()
         };
         // SAFETY: Registering twice fails harmlessly.
@@ -137,11 +189,61 @@ impl Overlay {
             )
         }
         .map_err(|error| eyre!("could not create an overlay window: {error}"))?;
+        let input = Box::<Input>::default();
+        // SAFETY: The box outlives the window's use of it (see `Drop`).
+        unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, (&raw const *input) as isize) };
         Ok(Self {
             window,
             surface: None,
-            shown: false,
+            accepts_clicks: false,
+            input,
         })
+    }
+
+    /// Lets the pointer's clicks land on the overlay's opaque pixels, or
+    /// sends them through to the windows below again.
+    pub fn set_accepts_clicks(&mut self, accepts: bool) {
+        if self.accepts_clicks == accepts {
+            return;
+        }
+        self.accepts_clicks = accepts;
+        // SAFETY: Changes this window's own extended style.
+        unsafe {
+            let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE);
+            let transparent = WS_EX_TRANSPARENT.0 as isize;
+            SetWindowLongPtrW(
+                self.window,
+                GWL_EXSTYLE,
+                if accepts {
+                    style & !transparent
+                } else {
+                    style | transparent
+                },
+            );
+            let _ = SetWindowPos(
+                self.window,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        if !accepts {
+            self.input.pressed.set(false);
+            self.input.released.set(false);
+        }
+    }
+
+    /// The left button is down on the overlay.
+    pub fn is_pressed(&self) -> bool {
+        self.input.pressed.get()
+    }
+
+    /// The left button went up after a press on the overlay, once.
+    pub fn take_release(&self) -> bool {
+        self.input.released.replace(false)
     }
 
     /// The pixel buffer for a `width` × `height` frame, cleared.
@@ -189,31 +291,46 @@ impl Overlay {
                 Some(&blend),
                 ULW_ALPHA,
             );
-            if !self.shown {
+            if !IsWindowVisible(self.window).as_bool() {
                 let _ = ShowWindow(self.window, SW_SHOWNOACTIVATE);
-                self.shown = true;
             }
         }
     }
 
     pub fn hide(&mut self) {
-        if self.shown {
-            // SAFETY: Hides this overlay.
-            let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
-            self.shown = false;
+        self.set_accepts_clicks(false);
+        // SAFETY: This overlay's own timer and visibility.
+        unsafe {
+            let _ = KillTimer(Some(self.window), HIDE_TIMER);
+            if IsWindowVisible(self.window).as_bool() {
+                let _ = ShowWindow(self.window, SW_HIDE);
+            }
         }
     }
 
+    /// Hides the overlay after `delay` without anyone driving it; the UI
+    /// loop can sleep meanwhile.
+    pub fn hide_after(&mut self, delay: std::time::Duration) {
+        let milliseconds = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: A timer on this overlay's window, replaced if it exists.
+        unsafe { SetTimer(Some(self.window), HIDE_TIMER, milliseconds, None) };
+    }
+
     pub fn is_shown(&self) -> bool {
-        self.shown
+        // SAFETY: Reads this window's visibility.
+        unsafe { IsWindowVisible(self.window) }.as_bool()
     }
 }
 
 impl Drop for Overlay {
     fn drop(&mut self) {
         self.surface = None;
-        // SAFETY: This overlay owns its window.
-        let _ = unsafe { DestroyWindow(self.window) };
+        // SAFETY: This overlay owns its window; the window stops reading
+        // `input` before it is freed.
+        unsafe {
+            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(self.window);
+        }
     }
 }
 

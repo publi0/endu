@@ -3,25 +3,37 @@
 //! the selected monitor. The UI loop drives it at frame rate while it is
 //! not at rest.
 //!
-//! The overlay never takes the pointer, so the macOS hover stop button is
-//! not offered here yet.
+//! While transcribing, hovering the capsule reveals the stop button, as on
+//! macOS; the overlay takes clicks only while the pointer is over it.
 
 use std::sync::Arc;
 use std::time::Instant;
+
+use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use super::hud_paint;
 use super::hud_screen;
 use super::overlay::{Overlay, TextLayout, composite_mask, text_mask};
 use crate::dictation_indicator::DictationIndicatorEvent;
-use crate::hud_model::{CAPSULE_HEIGHT, HudModel, HudNotice, WINDOW_HEIGHT, WINDOW_WIDTH};
+use crate::hud_model::{
+    CAPSULE_HEIGHT, HudModel, HudNotice, WINDOW_HEIGHT, WINDOW_WIDTH, hit_test_processing_pill,
+};
+
+type OnCancel = Arc<dyn Fn() + Send + Sync>;
 
 pub struct DictationIndicatorUi {
     hud: Option<Hud>,
+    on_cancel: OnCancel,
 }
 
 struct Hud {
     overlay: Overlay,
     model: HudModel,
+    /// Stops the newest transcription and keeps its audio.
+    on_cancel: OnCancel,
+    /// The pointer is over the capsule while it can be stopped.
+    hovered: bool,
     /// Steps and paints frames until the model settles.
     active: bool,
     /// The notice's mask and what it was drawn for.
@@ -42,11 +54,14 @@ struct NoticeKey {
 }
 
 impl DictationIndicatorUi {
-    pub fn new(_on_cancel_processing: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let hud = Hud::new()
+    pub fn new(on_cancel_processing: OnCancel) -> Self {
+        let hud = Hud::new(on_cancel_processing.clone())
             .inspect_err(|error| tracing::error!(%error, "could not create the dictation HUD"))
             .ok();
-        Self { hud }
+        Self {
+            hud,
+            on_cancel: on_cancel_processing,
+        }
     }
 
     pub fn handle(&mut self, event: DictationIndicatorEvent, _cx: &mut gpui::App) {
@@ -56,7 +71,7 @@ impl DictationIndicatorUi {
                 DictationIndicatorEvent::Preparing | DictationIndicatorEvent::Started
             )
         {
-            self.hud = Hud::new()
+            self.hud = Hud::new(self.on_cancel.clone())
                 .inspect_err(|error| tracing::error!(%error, "could not create the dictation HUD"))
                 .ok();
         }
@@ -79,10 +94,12 @@ impl DictationIndicatorUi {
 }
 
 impl Hud {
-    fn new() -> color_eyre::Result<Self> {
+    fn new(on_cancel: OnCancel) -> color_eyre::Result<Self> {
         Ok(Self {
             overlay: Overlay::new("Endu dictation")?,
             model: HudModel::new(),
+            on_cancel,
+            hovered: false,
             active: false,
             notice: None,
             position: (0, 0),
@@ -135,11 +152,13 @@ impl Hud {
             self.overlay.hide();
             return;
         }
+        self.update_hover();
         // Follow the pointer, the active window or a settings change twice a
-        // second rather than on every frame.
-        if self
-            .placed_at
-            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(500))
+        // second rather than on every frame; never move under the pointer.
+        if !self.hovered
+            && self
+                .placed_at
+                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(500))
         {
             self.place();
         }
@@ -158,6 +177,40 @@ impl Hud {
             self.active = false;
             self.overlay.hide();
         }
+    }
+
+    /// Reveals the stop button under the pointer while a transcription can
+    /// be stopped, and stops it on a click released over the button.
+    fn update_hover(&mut self) {
+        let mut pointer = POINT::default();
+        // SAFETY: Writes the cursor position.
+        let located = unsafe { GetCursorPos(&mut pointer) }.is_ok();
+        if !located || !self.model.can_cancel_processing() || !self.overlay.is_shown() {
+            self.clear_hover();
+            return;
+        }
+        let pixels = (self.model.scale * self.model.size_factor).max(0.01);
+        let (x, y) = capsule_point(pointer, self.position, self.size, pixels);
+        let (hovered, over_cancel) = hit_test_processing_pill(x, y, self.hovered);
+        if self.overlay.take_release() && over_cancel {
+            self.clear_hover();
+            tracing::info!("HUD stop button pressed");
+            (self.on_cancel)();
+            return;
+        }
+        let pressed = self.overlay.is_pressed();
+        self.hovered = hovered || pressed;
+        self.model
+            .set_hover_state(self.hovered, over_cancel, pressed && over_cancel);
+        self.overlay.set_accepts_clicks(over_cancel || pressed);
+    }
+
+    fn clear_hover(&mut self) {
+        if self.hovered {
+            self.hovered = false;
+            self.model.set_hover_state(false, false, false);
+        }
+        self.overlay.set_accepts_clicks(false);
     }
 
     /// The written notice ("No audio") over the capsule, as a mask, its ink
@@ -207,4 +260,21 @@ impl Hud {
         let (_, mask) = self.notice.as_ref()?;
         Some((mask.clone(), ink, alpha))
     }
+}
+
+/// A screen pixel in the shader's centered capsule coordinates (`+x` right,
+/// `+y` down), for an overlay at `position` of `size` drawn at `pixels`
+/// physical pixels per point.
+fn capsule_point(
+    pointer: POINT,
+    position: (i32, i32),
+    size: (usize, usize),
+    pixels: f32,
+) -> (f32, f32) {
+    let center_x = position.0 as f32 + size.0 as f32 / 2.0;
+    let center_y = position.1 as f32 + size.1 as f32 / 2.0;
+    (
+        (pointer.x as f32 + 0.5 - center_x) / pixels,
+        (pointer.y as f32 + 0.5 - center_y) / pixels,
+    )
 }

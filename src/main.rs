@@ -50,6 +50,7 @@ mod providers;
 mod providers_view;
 mod recording_environment;
 mod recording_recovery;
+mod semver;
 mod sound_settings_view;
 mod start_cue;
 mod status_item;

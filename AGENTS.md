@@ -44,8 +44,9 @@ Only modules whose name does not say enough:
 - `dictation_audio`: the authoritative microphone timeline, stream lifecycle
   and exact shortcut boundaries. Its HUD meter projection is disposable.
 - `providers`: identities, per-model capabilities, Keychain credentials
-  (`keys`), uploads (`batch`, `http_pool`, `opus`), WebSocket sessions
-  (`streaming`) and dated list prices (`pricing`).
+  (`keys`), uploads (`batch`, `http_pool`, `opus`: AudioToolbox on macOS,
+  libopus translated to Rust elsewhere), WebSocket sessions (`streaming`)
+  and dated list prices (`pricing`).
 - `openrouter`: despite the name, shared by every provider: `openrouter.json`,
   VAD, chunking and fallback (`transcribe`), the STT catalog, History reports,
   daily statistics (`stats`), and the Models and Statistics views.
@@ -113,11 +114,12 @@ Only modules whose name does not say enough:
   the device UID, apply device and channel changes only between clips, and
   fall back to the mix with a visible warning. Never infer a voice channel
   from volume.
-- With a MacBook's lid closed (`clamshell`) the internal microphone is off
-  but still listed: automatic selection and the priority list pass over it,
-  a saved one falls back with a visible warning without changing the
-  setting, and a headphone-jack input stays usable. Lid changes arrive by
-  IOKit notification and re-resolve between clips.
+- With a laptop's lid closed (`clamshell`) the internal microphone is off
+  (or muffled, on Windows) but still listed: automatic selection and the
+  priority list pass over it, a saved one falls back with a visible warning
+  without changing the setting, and a headphone-jack input stays usable.
+  Lid changes arrive by notification (IOKit; the lid-switch power setting
+  on Windows) and re-resolve between clips.
 - Diagnostics and the HUD meter never modify or retain audio. No normalization,
   AGC, high-pass, VoiceProcessing or denoising by default without a separate
   user decision.
@@ -299,8 +301,10 @@ cargo run -- preview <pane>  # settings, microphone, models, providers,
                              # onboarding, dictation-hud, paste-notice
 ```
 
-Only macOS builds the app. Previews never touch real configuration,
-credentials or the network; preview Retry uses fixtures.
+Only macOS builds the app here. On Windows, `scripts/package-windows.ps1`
+builds `Endu-<version>-windows-x64.zip` and `scripts/install-windows.ps1`
+installs or updates it (`docs/windows.md`). Previews never touch real
+configuration, credentials or the network; preview Retry uses fixtures.
 
 ## GitHub: releases only
 

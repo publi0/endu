@@ -157,6 +157,21 @@ pub(crate) fn settle(
     }
 }
 
+/// How long ago an event happened, from its own tick (`KBDLLHOOKSTRUCT::time`)
+/// and the tick when the hook ran. The tick moves in 10–16 ms steps, so
+/// shorter delays read as none; longer ones mean the hook thread stalled and
+/// the event's own time is the better boundary.
+pub fn hook_delay(now_tick: u32, event_tick: u32) -> std::time::Duration {
+    const RESOLUTION_MS: u32 = 32;
+    const LONGEST_MS: u32 = 5_000;
+    let delay = now_tick.wrapping_sub(event_tick);
+    if (RESOLUTION_MS..=LONGEST_MS).contains(&delay) {
+        std::time::Duration::from_millis(u64::from(delay))
+    } else {
+        std::time::Duration::ZERO
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +318,24 @@ mod tests {
         translate(&mut state, release);
         settle(&mut state, release, Verdict::Withhold, false);
         assert!(state.withheld.is_empty());
+    }
+
+    #[test]
+    fn only_stalls_longer_than_the_tick_shift_event_times() {
+        use std::time::Duration;
+        assert_eq!(hook_delay(1_000, 1_000), Duration::ZERO);
+        assert_eq!(hook_delay(1_016, 1_000), Duration::ZERO, "one tick step");
+        assert_eq!(hook_delay(1_250, 1_000), Duration::from_millis(250));
+        assert_eq!(
+            hook_delay(5, u32::MAX - 94),
+            Duration::from_millis(100),
+            "wraps"
+        );
+        assert_eq!(
+            hook_delay(1_000, 1_016),
+            Duration::ZERO,
+            "event after the hook"
+        );
+        assert_eq!(hook_delay(60_000, 1_000), Duration::ZERO, "implausible");
     }
 }

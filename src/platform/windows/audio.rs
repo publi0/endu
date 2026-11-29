@@ -1,14 +1,20 @@
-//! WASAPI specifics for microphone capture: the capture clock and device
-//! change notifications.
+//! WASAPI specifics for microphone capture: the capture clock, device
+//! change notifications and how each endpoint is attached.
 
 use std::sync::OnceLock;
 
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, MMDeviceEnumerator,
+    DEVICE_STATE, EDataFlow, ERole, IDeviceTopology, IMMDeviceEnumerator, IMMNotificationClient,
+    IMMNotificationClient_Impl, IPart, MMDeviceEnumerator,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::Media::KernelStreaming::{
+    IKsJackDescription, KSJACK_DESCRIPTION, KSNODETYPE_MICROPHONE_ARRAY, ePortConnIntegratedDevice,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree,
+};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::core::{Interface, PWSTR};
 use windows::core::{PCWSTR, implement};
 
 use super::util;
@@ -113,10 +119,77 @@ pub fn watch_hardware_changes() -> bool {
     })
 }
 
-/// Windows does not say how a capture endpoint is attached through cpal;
-/// only macOS's lid handling needs to know.
-pub fn input_transport(_device: &cpal::Device) -> InputTransport {
-    InputTransport::Other
+/// How a capture endpoint is attached: Bluetooth, virtual, the internal
+/// microphone (which a closed lid muffles or switches off), or anything
+/// else, including a microphone in the computer's own jack.
+pub fn input_transport(device: &cpal::Device) -> InputTransport {
+    use cpal::traits::DeviceTrait;
+    let Ok(id) = device.id() else {
+        return InputTransport::Other;
+    };
+    endpoint_transport(id.id()).unwrap_or(InputTransport::Other)
+}
+
+fn endpoint_transport(endpoint_id: &str) -> windows::core::Result<InputTransport> {
+    use super::endpoint_bus::{Bus, classify};
+    util::ensure_com();
+    let id = util::wide(endpoint_id);
+    // SAFETY: COM calls on interfaces owned by this function; the adapter
+    // path is freed with the allocator that returned it.
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoint = enumerator.GetDevice(PCWSTR(id.as_ptr()))?;
+        let topology: IDeviceTopology = endpoint.Activate(CLSCTX_ALL, None)?;
+        let connector = topology.GetConnector(0)?;
+        let adapter: PWSTR = connector.GetDeviceIdConnectedTo()?;
+        let path = adapter.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(adapter.0.cast()));
+        Ok(match classify(&path) {
+            Bus::Bluetooth => InputTransport::Bluetooth,
+            Bus::Virtual => InputTransport::Virtual,
+            Bus::External => InputTransport::Other,
+            Bus::Internal => {
+                let part: IPart = connector.GetConnectedTo()?.cast()?;
+                if is_integrated_microphone(&part) {
+                    InputTransport::BuiltIn
+                } else {
+                    InputTransport::Other
+                }
+            }
+        })
+    }
+}
+
+/// Whether the adapter pin behind an endpoint is the built-in microphone
+/// rather than a jack: its jack description says integrated, or, without
+/// one, the pin is a microphone array.
+fn is_integrated_microphone(part: &IPart) -> bool {
+    // SAFETY: COM calls on `part`; the jack interface is owned once created.
+    unsafe {
+        let mut raw = std::ptr::null_mut();
+        if part
+            .Activate(
+                CLSCTX_INPROC_SERVER.0,
+                &IKsJackDescription::IID,
+                Some(&mut raw),
+            )
+            .is_ok()
+            && !raw.is_null()
+        {
+            let jacks = IKsJackDescription::from_raw(raw);
+            let count = jacks.GetJackCount().unwrap_or(0);
+            if count > 0 {
+                return (0..count).all(|index| {
+                    let mut jack = KSJACK_DESCRIPTION::default();
+                    jacks.GetJackDescription(index, &mut jack).is_ok()
+                        && jack.PortConnection == ePortConnIntegratedDevice
+                });
+            }
+        }
+        part.GetSubType()
+            .is_ok_and(|kind| kind == KSNODETYPE_MICROPHONE_ARRAY)
+    }
 }
 
 #[cfg(test)]

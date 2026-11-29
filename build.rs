@@ -26,12 +26,21 @@ fn main() {
     }
 }
 
-/// The executable's icon. GPUI embeds the manifest.
+/// The executable's icon and version. GPUI embeds the manifest.
 fn embed_windows_resources() {
     for file in ["endu.rc", "endu.ico"] {
         println!("cargo:rerun-if-changed=resources/windows/{file}");
     }
-    embed_resource::compile("resources/windows/endu.rc", embed_resource::NONE)
+    let part = |name: &str| {
+        let value = std::env::var(name).expect("Cargo sets the package version");
+        format!("{}={value}", name.replace("CARGO_PKG_VERSION", "ENDU"))
+    };
+    let macros = [
+        part("CARGO_PKG_VERSION_MAJOR"),
+        part("CARGO_PKG_VERSION_MINOR"),
+        part("CARGO_PKG_VERSION_PATCH"),
+    ];
+    embed_resource::compile("resources/windows/endu.rc", &macros)
         .manifest_optional()
         .expect("could not embed the Windows resources");
 }

@@ -3,8 +3,10 @@
 pub mod app;
 pub mod appearance;
 pub mod audio;
+pub mod clamshell;
 pub mod credentials;
 pub mod dictation_hud;
+mod endpoint_bus;
 pub mod event_tap;
 pub mod foreground;
 mod hud_paint;
@@ -22,6 +24,7 @@ pub mod permissions;
 pub mod recording_environment;
 pub mod status_item;
 pub mod text;
+pub mod update_check;
 mod util;
 
-pub use super::fallback::{clamshell, permission_guide, update_check};
+pub use super::fallback::permission_guide;

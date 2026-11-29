@@ -40,8 +40,8 @@ const ACTIVE_UI_TURN: Duration = Duration::from_millis(16);
 const IDLE_UI_TURN: Duration = UPDATE_CHECK_INTERVAL;
 
 /// Asks the desktop loop to quit on its next tick. Safe from any thread;
-/// used by the update relaunch so `open` can hand off to the new bundle.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// used by the update relaunch so the new executable starts after this one.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub fn request_quit() {
     QUIT_REQUESTED.store(true, Ordering::Relaxed);
     wake_ui();

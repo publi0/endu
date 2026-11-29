@@ -17,17 +17,32 @@ pub(crate) const CAPSULE_HEIGHT: f32 = 16.0;
 pub(crate) const HOVER_CAPSULE_WIDTH: f32 = 68.0;
 /// Center of the circular stop button inside the hovered capsule (concentric
 /// with the right endcap).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const CANCEL_BUTTON_CENTER_X: f32 = HOVER_CAPSULE_WIDTH * 0.5 - CAPSULE_HEIGHT * 0.5;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const CANCEL_BUTTON_HIT_LEFT: f32 = CANCEL_BUTTON_CENTER_X - 10.0;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const CANCEL_BUTTON_HIT_RIGHT: f32 = HOVER_CAPSULE_WIDTH * 0.5 + 4.0;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const CANCEL_BUTTON_HIT_HALF_Y: f32 = CAPSULE_HEIGHT * 0.5 + 4.0;
 pub(crate) const ENTRANCE_ANGULAR_FREQUENCY: f32 = 24.0;
 pub(crate) const EXIT_ANGULAR_FREQUENCY: f32 = 24.0;
 pub(crate) const GEOMETRY_ANGULAR_FREQUENCY: f32 = 24.0;
+
+/// Returns `(pill_hovered, cancel_button_hovered)` for a pointer in capsule
+/// coordinates while the HUD is in `Phase::Transcribing`. Hysteresis keeps the
+/// pill steady once it widens to reveal the stop button.
+pub(crate) fn hit_test_processing_pill(x: f32, y: f32, was_hovered: bool) -> (bool, bool) {
+    if !x.is_finite() || !y.is_finite() {
+        return (false, false);
+    }
+    let (half_x, half_y) = if was_hovered {
+        (HOVER_CAPSULE_WIDTH * 0.5 + 6.0, CAPSULE_HEIGHT * 0.5 + 6.0)
+    } else {
+        (CAPSULE_WIDTH * 0.5 + 4.0, CAPSULE_HEIGHT * 0.5 + 4.0)
+    };
+    let pill_hovered = x.abs() <= half_x && y.abs() <= half_y;
+    let button_hovered = pill_hovered
+        && (CANCEL_BUTTON_HIT_LEFT..=CANCEL_BUTTON_HIT_RIGHT).contains(&x)
+        && y.abs() <= CANCEL_BUTTON_HIT_HALF_Y;
+    (pill_hovered, button_hovered)
+}
 pub(crate) const HIDDEN_SCALE: f32 = 0.82;
 pub(crate) const HIDDEN_SOFTNESS: f32 = 4.0;
 pub(crate) const PROCESSING_MORPH_DURATION: Duration = Duration::from_millis(250);
@@ -459,7 +474,6 @@ impl HudModel {
             && !self.jobs.is_empty()
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn set_hover_state(
         &mut self,
         hovered: bool,

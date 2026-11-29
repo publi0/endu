@@ -1,5 +1,5 @@
-//! Ogg Opus uploads for batch providers. The system encoder compresses a
-//! finished 16 kHz clip to about a tenth of its WAV size; at 24 kbit/s a
+//! Ogg Opus uploads for batch providers. The encoder (AudioToolbox on macOS,
+//! libopus elsewhere) compresses a finished 16 kHz clip to about a tenth of its WAV size; at 24 kbit/s a
 //! Portuguese FLEURS comparison with Whisper (not the providers) showed no
 //! measurable accuracy change.
 
@@ -292,9 +292,118 @@ mod native {
 }
 
 #[cfg(not(target_os = "macos"))]
-mod native {
-    pub(super) fn encode(_samples: &[f32], _bitrate: u32) -> Option<(Vec<Vec<u8>>, u32)> {
-        None
+use portable as native;
+
+/// libopus (translated to Rust) where the system has no Opus encoder.
+/// Compiled on macOS for its tests only.
+#[cfg(any(not(target_os = "macos"), test))]
+mod portable {
+    use unsafe_libopus::{
+        OPUS_APPLICATION_VOIP, OPUS_GET_LOOKAHEAD_REQUEST, OPUS_OK, OPUS_SET_BITRATE_REQUEST,
+        OPUS_SET_COMPLEXITY_REQUEST, OPUS_SET_SIGNAL_REQUEST, OPUS_SIGNAL_VOICE, OpusEncoder,
+        opus_encode_float, opus_encoder_create, opus_encoder_ctl, opus_encoder_destroy,
+    };
+
+    use super::FRAMES_PER_PACKET;
+    use crate::openrouter::transcribe::SAMPLE_RATE;
+
+    /// The largest packet libopus produces for one frame.
+    const MAX_PACKET: usize = 1275;
+    /// Speed over the last bit of quality, as the macOS encoder is set: the
+    /// encode sits between Finish and the upload it shortens.
+    const COMPLEXITY: i32 = 5;
+
+    struct Encoder(*mut OpusEncoder);
+
+    impl Drop for Encoder {
+        fn drop(&mut self) {
+            // SAFETY: Created by `opus_encoder_create` and destroyed once.
+            unsafe { opus_encoder_destroy(self.0) };
+        }
+    }
+
+    /// Raw packets of 20 ms and the encoder delay in 16 kHz frames. The
+    /// input is padded with silence so the packets cover the delay and every
+    /// sample, as the final granule expects.
+    pub(super) fn encode(samples: &[f32], bitrate: u32) -> Option<(Vec<Vec<u8>>, u32)> {
+        let mut error = 0;
+        // SAFETY: Valid mono 16 kHz parameters; checked below.
+        let encoder = Encoder(unsafe {
+            opus_encoder_create(SAMPLE_RATE as i32, 1, OPUS_APPLICATION_VOIP, &mut error)
+        });
+        if error != OPUS_OK || encoder.0.is_null() {
+            return None;
+        }
+        let mut lookahead = 0i32;
+        // SAFETY: Each request takes the argument type libopus documents.
+        let configured = unsafe {
+            opus_encoder_ctl!(
+                encoder.0,
+                OPUS_SET_BITRATE_REQUEST,
+                i32::try_from(bitrate).ok()?
+            ) == OPUS_OK
+                && opus_encoder_ctl!(encoder.0, OPUS_SET_COMPLEXITY_REQUEST, COMPLEXITY) == OPUS_OK
+                && opus_encoder_ctl!(encoder.0, OPUS_SET_SIGNAL_REQUEST, OPUS_SIGNAL_VOICE)
+                    == OPUS_OK
+                && opus_encoder_ctl!(encoder.0, OPUS_GET_LOOKAHEAD_REQUEST, &mut lookahead)
+                    == OPUS_OK
+        };
+        let priming = u32::try_from(lookahead).ok()?;
+        if !configured {
+            return None;
+        }
+        let frame = FRAMES_PER_PACKET as usize;
+        let total = samples.len() + priming as usize;
+        let mut padded = samples.to_vec();
+        padded.resize(total.div_ceil(frame) * frame, 0.0);
+        let mut packets = Vec::with_capacity(padded.len() / frame);
+        let mut packet = [0u8; MAX_PACKET];
+        for chunk in padded.chunks_exact(frame) {
+            // SAFETY: `chunk` holds one frame and `packet` its largest size.
+            let written = unsafe {
+                opus_encode_float(
+                    encoder.0,
+                    chunk.as_ptr(),
+                    frame as i32,
+                    packet.as_mut_ptr(),
+                    MAX_PACKET as i32,
+                )
+            };
+            let written = usize::try_from(written).ok().filter(|&len| len > 0)?;
+            packets.push(packet[..written].to_vec());
+        }
+        Some((packets, priming))
+    }
+
+    /// Decodes packets with libopus, without trimming.
+    #[cfg(test)]
+    pub(super) fn decode(packets: &[&[u8]]) -> Vec<f32> {
+        use unsafe_libopus::{opus_decode_float, opus_decoder_create, opus_decoder_destroy};
+        let mut error = 0;
+        // SAFETY: Valid mono 16 kHz parameters.
+        let decoder = unsafe { opus_decoder_create(SAMPLE_RATE as i32, 1, &mut error) };
+        assert_eq!(error, OPUS_OK);
+        let frame = FRAMES_PER_PACKET as usize;
+        let mut out = Vec::with_capacity(packets.len() * frame);
+        let mut buffer = vec![0.0f32; frame * 6];
+        for packet in packets {
+            // SAFETY: `buffer` holds 120 ms, the longest Opus packet.
+            let decoded = unsafe {
+                opus_decode_float(
+                    decoder,
+                    packet.as_ptr(),
+                    packet.len() as i32,
+                    buffer.as_mut_ptr(),
+                    buffer.len() as i32,
+                    0,
+                )
+            };
+            assert!(decoded > 0, "libopus accepts the packet");
+            out.extend_from_slice(&buffer[..decoded as usize]);
+        }
+        // SAFETY: Created above and destroyed once.
+        unsafe { opus_decoder_destroy(decoder) };
+        out
     }
 }
 
@@ -467,7 +576,6 @@ mod tests {
         assert_eq!(pages(&ogg)[2].granule, 65_535 / 3 * 3 + 320 * 3);
     }
 
-    #[cfg(target_os = "macos")]
     fn tone(count: usize) -> Vec<f32> {
         (0..count)
             .map(|index| {
@@ -479,7 +587,6 @@ mod tests {
     }
 
     /// Checks the RFC 7845 page invariants and returns pre-skip and packets.
-    #[cfg(target_os = "macos")]
     fn audio_packets(ogg: &[u8], sample_count: usize) -> (u64, Vec<&[u8]>) {
         let pages = pages(ogg);
         assert_eq!(pages[0].flags, BEGINNING_OF_STREAM);
@@ -574,6 +681,45 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn system_decoder_round_trips_the_stream_after_pre_skip() {
+        assert_round_trip(|samples| super::encode(samples).unwrap(), native::decode);
+    }
+
+    /// Encodes like [`super::encode`], with the portable encoder.
+    fn portable_encode(samples: &[f32]) -> Vec<u8> {
+        let samples = sanitize(samples);
+        let (packets, priming) = portable::encode(&samples, BITRATE).expect("libopus encodes");
+        mux(&packets, priming, samples.len() as u64).expect("libopus packets mux")
+    }
+
+    #[test]
+    fn portable_encoder_round_trips_the_stream_after_pre_skip() {
+        assert_round_trip(portable_encode, portable::decode);
+    }
+
+    #[test]
+    fn portable_encoder_produces_compact_streams_for_any_length() {
+        for samples in [
+            vec![0.2],
+            tone(SAMPLE_RATE as usize * 3 / 10),
+            vec![0.0; SAMPLE_RATE as usize],
+            tone(SAMPLE_RATE as usize * 3),
+        ] {
+            let ogg = portable_encode(&samples);
+            let (pre_skip, packets) = audio_packets(&ogg, samples.len());
+            assert!(pre_skip > 0, "libopus reports its lookahead");
+            assert!(!portable::decode(&packets).is_empty());
+        }
+        let samples = tone(SAMPLE_RATE as usize * 3);
+        let ogg = portable_encode(&samples);
+        assert!(
+            ogg.len() < samples.len() * 2 / 6,
+            "24 kbit/s Opus must be far smaller than PCM16 ({} bytes)",
+            ogg.len()
+        );
+    }
+
+    /// A chirp survives encoding and decodes aligned once pre-skip is dropped.
+    fn assert_round_trip(encode: fn(&[f32]) -> Vec<u8>, decode: fn(&[&[u8]]) -> Vec<f32>) {
         // A chirp, not a tone: a periodic signal correlates almost as well one
         // period off, so it cannot pin the alignment to a single lag.
         let count = SAMPLE_RATE as usize * 2 + 123;
@@ -586,9 +732,9 @@ mod tests {
                 (0.5 * (std::f64::consts::TAU * phase).sin()) as f32
             })
             .collect();
-        let ogg = encode(&samples).unwrap();
+        let ogg = encode(&samples);
         let (pre_skip, packets) = audio_packets(&ogg, samples.len());
-        let decoded = native::decode(&packets);
+        let decoded = decode(&packets);
         assert!(decoded.len() >= packets.len() * 320 - 320);
         // Trimmed exactly as the granules say: drop pre-skip, keep the input length.
         let skip = (pre_skip / 3) as usize;

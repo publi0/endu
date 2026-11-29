@@ -156,6 +156,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("Bottom", "Embaixo"),
     ("Breath", "Respiro"),
     ("Brightness", "Brilho"),
+    ("Built-in display", "Tela integrada"),
     ("Cancel", "Cancelar"),
     (
         "Capture your voice while you dictate.",

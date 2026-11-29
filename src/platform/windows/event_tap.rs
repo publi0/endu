@@ -9,8 +9,10 @@
 //!   or a chord whose key Endu withheld), the release is swallowed and
 //!   replayed after an unassigned key, so the system sees a chord.
 //! - Windows removes a hook that stalls past its timeout without telling
-//!   it. A slow check compares the last input Windows saw with the last the
-//!   hooks saw and reinstalls them when they fell silent.
+//!   it. Raw keyboard input, which no timeout removes, reaches the same
+//!   thread after the hook for every key; a key the hooks did not see for a
+//!   while means they were removed, and they are reinstalled. Nothing wakes
+//!   the thread while no key is pressed.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -19,23 +21,28 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, eyre};
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, SendInput, VIRTUAL_KEY,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
 };
+use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer,
-    LLKHF_EXTENDED, MSG, PM_NOREMOVE, PeekMessageW, PostQuitMessage, PostThreadMessageW, SetTimer,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-    WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    HC_ACTION, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, PM_NOREMOVE,
+    PeekMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WNDCLASSW,
 };
+use windows::core::w;
 
-use super::key_events::{Action, KeyState, NativeKey, forget_released, settle, translate};
+use super::key_events::{
+    Action, KeyState, NativeKey, forget_released, hook_delay, settle, translate,
+};
 use super::keyboard::SYNTHETIC_EVENT_MARKER;
 use super::keymap::VK_MASK;
 use crate::audio::CaptureInstant;
@@ -45,11 +52,10 @@ use crate::suppression::{
     InputActivity, InputEvent, ObservedInputEvent, PendingInputAcknowledgement, PendingInputEvents,
 };
 
-/// How often the hook thread checks that Windows still calls its hooks.
-const HOOK_CHECK_INTERVAL: Duration = Duration::from_secs(10);
-/// Input Windows saw this long after the hooks' last event means the hooks
-/// were removed.
-const HOOK_SILENCE: Duration = Duration::from_secs(5);
+/// A key this long after the hooks' last event means the hooks were removed.
+/// Live hooks run before the key's raw input arrives, so they are never
+/// behind; the margin covers the tick's resolution.
+const HOOK_SILENCE: Duration = Duration::from_secs(1);
 
 pub struct InputMonitor {
     pub events: Receiver<ObservedInputEvent>,
@@ -217,8 +223,7 @@ fn run_hooks(hook: InputHook, ready: SyncSender<Result<u32>>) {
             silenced: false,
         });
     });
-    // SAFETY: A thread timer on this thread's queue.
-    let timer = unsafe { SetTimer(None, 0, HOOK_CHECK_INTERVAL.as_millis() as u32, None) };
+    let watcher = watch_raw_keyboard();
     let paste_key_code = super::keyboard::key_code_for('v').unwrap_or(9);
     tracing::info!(
         paste_key_code,
@@ -228,16 +233,16 @@ fn run_hooks(hook: InputHook, ready: SyncSender<Result<u32>>) {
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
     // SAFETY: The message loop that delivers this thread's hooks and timer.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
-        if message.message == WM_TIMER {
-            check_hooks();
-            continue;
+        if message.message == WM_INPUT {
+            check_hooks(message.time);
         }
-        // SAFETY: Dispatches messages for this thread.
+        // SAFETY: Dispatches messages for this thread; the default procedure
+        // releases raw input.
         unsafe { DispatchMessageW(&message) };
     }
-    if timer != 0 {
-        // SAFETY: The timer was created on this thread.
-        let _ = unsafe { KillTimer(None, timer) };
+    if let Some(window) = watcher {
+        // SAFETY: The window was created on this thread.
+        let _ = unsafe { DestroyWindow(window) };
     }
     HOOKS.with(|slot| {
         if let Some(mut thread) = slot.borrow_mut().take() {
@@ -246,23 +251,73 @@ fn run_hooks(hook: InputHook, ready: SyncSender<Result<u32>>) {
     });
 }
 
-/// Reinstalls hooks Windows removed after a timeout, then tells the
-/// listener input was missed.
-fn check_hooks() {
-    let mut info = LASTINPUTINFO {
-        cbSize: size_of::<LASTINPUTINFO>() as u32,
-        dwTime: 0,
-    };
-    // SAFETY: `info` is sized for the call.
-    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
-        return;
+/// A message-only window that receives every key as raw input, even while
+/// another app has focus. `None` leaves the hooks unchecked.
+fn watch_raw_keyboard() -> Option<HWND> {
+    unsafe extern "system" fn procedure(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: Default handling, which also frees raw input.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }
+    // SAFETY: The executable's module, a window class with a static
+    // procedure, and a window owned by this thread.
+    let window = unsafe {
+        let module = GetModuleHandleW(None).ok()?;
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: module.into(),
+            lpszClassName: w!("EnduHookWatch"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("EnduHookWatch"),
+            None,
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(module.into()),
+            None,
+        )
+        .ok()?
+    };
+    let keyboard = RAWINPUTDEVICE {
+        usUsagePage: 0x01,
+        usUsage: 0x06,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: window,
+    };
+    // SAFETY: One device description for this thread's window.
+    if let Err(error) =
+        unsafe { RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32) }
+    {
+        tracing::warn!(%error, "could not watch raw keyboard input; hooks stay unchecked");
+        // SAFETY: Created above on this thread.
+        let _ = unsafe { DestroyWindow(window) };
+        return None;
+    }
+    Some(window)
+}
+
+/// For a key Windows delivered at `key_tick`: reinstalls hooks Windows
+/// removed after a timeout, then tells the listener input was missed.
+fn check_hooks(key_tick: u32) {
     let reinstalled = HOOKS.with(|slot| {
-        let mut slot = slot.borrow_mut();
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return None;
+        };
         let thread = slot.as_mut()?;
-        let silent_for = info.dwTime.wrapping_sub(thread.last_event_tick);
-        // A wrapped difference reads as huge; require the system input to be
-        // newer, by a margin, and recent.
+        let silent_for = key_tick.wrapping_sub(thread.last_event_tick);
+        // A key older than the hooks' last event wraps to a huge value.
         if thread.silenced
             || silent_for < HOOK_SILENCE.as_millis() as u32
             || silent_for > u32::MAX / 2
@@ -329,7 +384,10 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         extended: event.flags.0 & LLKHF_EXTENDED.0 != 0,
         down: matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
     };
-    let capture_at = CaptureInstant::now();
+    let now = CaptureInstant::now();
+    let capture_at = now
+        .checked_sub(hook_delay(tick(), event.time))
+        .unwrap_or(now);
     let action = HOOKS.with(|slot| {
         // Never re-entered in practice; if it were, pass the key through.
         let Ok(mut slot) = slot.try_borrow_mut() else {

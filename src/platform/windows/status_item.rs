@@ -4,8 +4,9 @@
 //! delivers its messages. Left click opens Settings, right click the menu,
 //! which is built when it opens. The icon is Endu's "e", drawn for the
 //! taskbar's light or dark theme, with a colored dot while recording,
-//! transcribing or holding a dictation to paste. It does not animate, so it
-//! never asks for frames.
+//! transcribing or holding a dictation to paste, at the taskbar's DPI and
+//! redrawn when the scale or theme changes. It does not animate, so it never
+//! asks for frames.
 
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -18,18 +19,19 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
     NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, EVENT_SYSTEM_FOREGROUND, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowThreadProcessId, HICON, HMENU, ICONINFO, MENU_ITEM_FLAGS,
+    DestroyMenu, EVENT_SYSTEM_FOREGROUND, FindWindowW, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetWindowThreadProcessId, HICON, HMENU, ICONINFO, MENU_ITEM_FLAGS,
     MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
-    WM_APP, WM_CONTEXTMENU, WM_NULL, WNDCLASSW,
+    WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NULL, WM_SETTINGCHANGE, WNDCLASSW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
@@ -56,6 +58,8 @@ struct Tray {
     history: Option<crate::history::History>,
     recovery: Option<crate::recording_recovery::RecordingRecovery>,
     icon: HICON,
+    /// The size and taskbar theme `icon` was drawn for.
+    drawn_for: (usize, bool),
     /// Explorer broadcasts this when the taskbar is recreated.
     taskbar_created: u32,
 }
@@ -113,12 +117,16 @@ fn badge(phase: IconPhase, ready_to_paste: bool, update: bool) -> Badge {
     }
 }
 
-fn refresh_icon(tray: &mut Tray) {
-    let size = icon_size();
-    let dark_taskbar = util::user_dword(
+fn dark_taskbar() -> bool {
+    util::user_dword(
         r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
         "SystemUsesLightTheme",
-    ) != Some(1);
+    ) != Some(1)
+}
+
+fn refresh_icon(tray: &mut Tray) {
+    let size = icon_size();
+    let dark_taskbar = dark_taskbar();
     let pixels = glyph::render(
         size,
         dark_taskbar,
@@ -142,11 +150,23 @@ fn refresh_icon(tray: &mut Tray) {
         let _ = unsafe { DestroyIcon(tray.icon) };
     }
     tray.icon = icon;
+    tray.drawn_for = (size, dark_taskbar);
 }
 
+/// The small-icon size at the taskbar's DPI, which follows its monitor's
+/// scale even when it changed after Endu started.
 fn icon_size() -> usize {
-    // SAFETY: A plain metric query.
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    // SAFETY: Window lookups and metric queries without side effects.
+    let size = unsafe {
+        let taskbar = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();
+        let dpi = if taskbar.is_invalid() {
+            0
+        } else {
+            GetDpiForWindow(taskbar)
+        };
+        let dpi = if dpi == 0 { GetDpiForSystem() } else { dpi };
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+    };
     usize::try_from(size)
         .ok()
         .filter(|size| (16..=64).contains(size))
@@ -344,6 +364,17 @@ unsafe extern "system" fn tray_window(
         }
         return LRESULT(0);
     }
+    if matches!(message, WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE) {
+        // A scale or theme change: redraw only if the icon would differ.
+        TRAY.with(|tray| {
+            if let Ok(mut tray) = tray.try_borrow_mut()
+                && let Some(tray) = tray.as_mut()
+                && tray.drawn_for != (icon_size(), dark_taskbar())
+            {
+                refresh_icon(tray);
+            }
+        });
+    }
     let recreated = TRAY.with(|tray| {
         tray.try_borrow()
             .ok()
@@ -353,10 +384,14 @@ unsafe extern "system" fn tray_window(
     });
     if recreated {
         TRAY.with(|tray| {
-            if let Ok(tray) = tray.try_borrow()
-                && let Some(tray) = tray.as_ref()
+            if let Ok(mut tray) = tray.try_borrow_mut()
+                && let Some(tray) = tray.as_mut()
             {
                 add_icon(tray);
+                // A new taskbar may sit at another scale.
+                if tray.drawn_for.0 != icon_size() {
+                    refresh_icon(tray);
+                }
             }
         });
         return LRESULT(0);
@@ -423,6 +458,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
         history: None,
         recovery: None,
         icon: HICON::default(),
+        drawn_for: (0, true),
         taskbar_created,
     };
     let size = icon_size();
