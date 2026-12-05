@@ -26,7 +26,6 @@ ctrlc = "3.5.2"
 dirs = "7.0.0"
 fs2 = "0.4.3"
 hound = "3.5.1"
-libc = "0.2.190"
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "mp3"] }
 rubato = "5.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -42,6 +41,9 @@ time = { version = "0.3.55", features = ["formatting"] }
 
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Core Text font loading on macOS.

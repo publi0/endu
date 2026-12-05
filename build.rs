@@ -35,10 +35,12 @@ fn embed_windows_resources() {
         let value = std::env::var(name).expect("Cargo sets the package version");
         format!("{}={value}", name.replace("CARGO_PKG_VERSION", "ENDU"))
     };
+    let version = std::env::var("CARGO_PKG_VERSION").expect("Cargo sets the package version");
     let macros = [
         part("CARGO_PKG_VERSION_MAJOR"),
         part("CARGO_PKG_VERSION_MINOR"),
         part("CARGO_PKG_VERSION_PATCH"),
+        format!("ENDU_VERSION={version}"),
     ];
     embed_resource::compile("resources/windows/endu.rc", &macros)
         .manifest_optional()

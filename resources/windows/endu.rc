@@ -4,6 +4,9 @@
 //   -define icon:auto-resize=256,64,48,40,32,24,20,16 endu.ico`.
 // build.rs defines ENDU_MAJOR, ENDU_MINOR and ENDU_PATCH from Cargo.toml;
 // the update check compares the installed file's version with its own.
+#define ENDU_STRINGIFY(x) #x
+#define ENDU_STR(x) ENDU_STRINGIFY(x)
+
 1 ICON "endu.ico"
 
 1 VERSIONINFO
@@ -21,9 +24,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Endu"
             VALUE "FileDescription", "Endu"
+            VALUE "FileVersion", ENDU_STR(ENDU_VERSION)
             VALUE "InternalName", "endu"
             VALUE "OriginalFilename", "Endu.exe"
             VALUE "ProductName", "Endu"
+            VALUE "ProductVersion", ENDU_STR(ENDU_VERSION)
         END
     END
     BLOCK "VarFileInfo"

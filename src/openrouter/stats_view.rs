@@ -788,9 +788,7 @@ impl StatisticsView {
             ),
         };
         let gap = if values.len() > 14 { 3.0 } else { 8.0 };
-        // Four segments need slightly more room than SETTINGS_CONTROL_WIDTH so
-        // "Dictations" fits cleanly in Segoe UI on Windows as well as SF Pro.
-        let segments = self.segments(Segment::Chart, 320.0, cx);
+        let segments = self.segments(Segment::Chart, SETTINGS_CONTROL_WIDTH, cx);
         let bars: Vec<_> = values
             .iter()
             .enumerate()
