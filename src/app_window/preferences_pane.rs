@@ -340,12 +340,13 @@ pub(super) fn write_preferences_export_to(
         crate::platform::fs::owner_only(std::fs::OpenOptions::new().write(true).create_new(true))
             .open(temporary)
             .map_err(|_| t("Could not create the preferences export.").to_owned())?;
-    let result = (|| -> std::io::Result<()> {
+    let write_result = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.write_all(b"\n")?;
-        file.sync_all()?;
-        std::fs::rename(temporary, path)
+        file.sync_all()
     })();
+    drop(file);
+    let result = write_result.and_then(|()| std::fs::rename(temporary, path));
     if result.is_err() {
         let _ = std::fs::remove_file(temporary);
     }

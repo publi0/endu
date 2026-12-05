@@ -1130,7 +1130,7 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         cx.update(|window, cx| view.read(cx).context.focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("Updated context");
         cx.update(|_, cx| {
             assert_eq!(view.read(cx).context.read(cx).text(), "Updated context");
@@ -1169,7 +1169,7 @@ mod tests {
         cx.update(|cx| cx.bind_keys(crate::text_input::key_bindings()));
         let (view, cx) = cx.add_window_view(|_, cx| ModelOptionsView::new(fixture(), true, cx));
         cx.update(|window, cx| view.read(cx).temperature.focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("0.");
         cx.simulate_keystrokes("escape");
         cx.update(|window, cx| {

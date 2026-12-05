@@ -126,6 +126,19 @@ fn platform_key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+#[cfg(test)]
+pub(crate) const SELECT_ALL_KEYSTROKE: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
+#[cfg(test)]
+pub(crate) const PASTE_KEYSTROKE: &str = if cfg!(target_os = "macos") {
+    "cmd-v"
+} else {
+    "ctrl-v"
+};
+
 /// Windows and Linux editing conventions: Control for words and commands,
 /// Home and End for lines (shared above).
 #[cfg(not(target_os = "macos"))]
@@ -1567,7 +1580,7 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(SELECT_ALL_KEYSTROKE);
         cx.simulate_input("24");
         assert!(
             events.borrow().is_empty(),
@@ -1578,7 +1591,7 @@ mod tests {
         assert_eq!(*events.borrow(), ["blur"]);
 
         cx.update(|window, cx| input.focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(SELECT_ALL_KEYSTROKE);
         cx.simulate_input("35");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

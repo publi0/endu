@@ -986,13 +986,13 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("24");
         cx.update(|window, cx| view.read(cx).size_focus[0].clone().focus(window, cx));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).preferences.edge_distance, 24));
         cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("161");
         cx.update(|window, cx| view.read(cx).size_focus[0].clone().focus(window, cx));
         cx.run_until_parked();
@@ -1023,7 +1023,7 @@ mod tests {
             })
         });
         cx.update(|window, cx| view.read(cx).distance.focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("161");
         cx.simulate_keystrokes("enter");
         assert!(changes.borrow().is_empty());
@@ -1032,7 +1032,7 @@ mod tests {
             assert!(view.error.is_some());
             assert!(view.distance.focus_handle(cx).is_focused(window));
         });
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("24");
         cx.simulate_keystrokes("enter");
         assert_eq!(changes.borrow()[0].edge_distance, 24);

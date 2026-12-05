@@ -2897,8 +2897,9 @@ mod tests {
                     .2
                     .contains("filename=\"clip.wav\"\r\nContent-Type: audio/wav")
         );
-        // Other platforms have no system encoder and keep the WAV clip.
-        let encoded = cfg!(target_os = "macos");
+        // Every platform encodes Opus now (AudioToolbox on macOS, translated
+        // libopus elsewhere).
+        let encoded = true;
         assert_eq!(mai.1, encoded);
         assert_eq!(
             mai.2.contains(r#""format":"ogg""#),

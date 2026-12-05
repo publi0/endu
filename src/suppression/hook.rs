@@ -374,7 +374,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use crate::app_settings::{FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK};
+    use crate::app_settings::{
+        FUNCTION_KEY_MASK, LEFT_OPTION_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
+    };
     use crate::suppression::HotkeyAction;
     use crate::suppression::tests::*;
 
@@ -398,7 +400,10 @@ mod tests {
                 suppression.process_with_submit(input, hotkeys, true, false, intent.is_some());
             (intent, consumed)
         };
-        assert_eq!(event(InputEvent::Flags(OPTION_KEY_MASK), 0), (None, false));
+        assert_eq!(
+            event(InputEvent::Flags(OPTION_KEY_MASK | LEFT_OPTION_MASK), 0),
+            (None, false)
+        );
         assert_eq!(event(InputEvent::Flags(0), 40), (None, false));
         let down = InputEvent::Key {
             code: RETURN_KEY_CODE,
@@ -466,7 +471,7 @@ mod tests {
         };
         let mut suppression = ShortcutSuppression::default();
         suppression.observe_submit(
-            InputEvent::Flags(OPTION_KEY_MASK),
+            InputEvent::Flags(OPTION_KEY_MASK | LEFT_OPTION_MASK),
             at_ms(0),
             binding,
             options,

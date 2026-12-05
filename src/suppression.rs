@@ -1107,7 +1107,8 @@ fn trigger_is_physically_down(binding: RuntimeHotkey) -> bool {
 pub(crate) mod tests {
     use super::*;
     use crate::app_settings::{
-        COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
+        COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, LEFT_OPTION_MASK, OPTION_KEY_MASK,
+        SHIFT_KEY_MASK,
     };
 
     pub(crate) fn tap_mode(binding: RuntimeHotkey) -> DictationHotkey {
@@ -1184,7 +1185,10 @@ pub(crate) mod tests {
             },
         ] {
             let mut hotkey = tap_mode(HotkeyBinding::default().runtime());
-            hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), at_ms(0));
+            hotkey.process(
+                InputEvent::Flags(OPTION_KEY_MASK | LEFT_OPTION_MASK),
+                at_ms(0),
+            );
             assert_eq!(
                 hotkey.process(input, at_ms(50)),
                 Some(HotkeyAction::Discard)
@@ -1198,17 +1202,26 @@ pub(crate) mod tests {
     #[test]
     fn mode_changes_wait_until_the_current_capture_ends() {
         let mut hotkey = tap_mode(HotkeyBinding::default().runtime());
-        hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), at_ms(0));
+        hotkey.process(
+            InputEvent::Flags(OPTION_KEY_MASK | LEFT_OPTION_MASK),
+            at_ms(0),
+        );
         hotkey.set_mode(DictationMode::Hold);
         assert_eq!(hotkey.process(InputEvent::Flags(0), at_ms(80)), None);
         assert!(hotkey.is_locked());
         assert_eq!(
-            hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), at_ms(400)),
+            hotkey.process(
+                InputEvent::Flags(OPTION_KEY_MASK | LEFT_OPTION_MASK),
+                at_ms(400)
+            ),
             Some(HotkeyAction::Finish)
         );
         hotkey.process(InputEvent::Flags(0), at_ms(450));
         hotkey.set_mode(DictationMode::Hold);
-        hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), at_ms(500));
+        hotkey.process(
+            InputEvent::Flags(OPTION_KEY_MASK | LEFT_OPTION_MASK),
+            at_ms(500),
+        );
         assert_eq!(
             hotkey.process(InputEvent::Flags(0), at_ms(550)),
             Some(HotkeyAction::Finish)

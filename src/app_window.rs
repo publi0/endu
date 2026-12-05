@@ -2895,7 +2895,7 @@ mod tests {
                 .focus_handle(cx)
                 .focus(window, cx)
         });
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("35");
         cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
@@ -2906,7 +2906,7 @@ mod tests {
                 .focus_handle(cx)
                 .focus(window, cx)
         });
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("65");
         assert!(cx.simulate_close());
         cx.cx
@@ -3780,7 +3780,7 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("Discard this old draft");
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
@@ -3813,7 +3813,7 @@ mod tests {
         });
         let context = cx.debug_bounds("model-options-context").unwrap();
         cx.simulate_click(context.center(), GpuiModifiers::default());
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("Save when leaving Models");
         cx.update(|_, cx| view.update(cx, |view, cx| view.show_providers(cx)));
         cx.run_until_parked();

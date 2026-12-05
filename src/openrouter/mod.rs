@@ -294,14 +294,16 @@ pub(crate) fn save_config_at(path: &Path, config: &Config) -> Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(&temporary)?;
-    let result = (|| -> Result<()> {
+    let write_result = (|| -> Result<()> {
         file.write_all(serde_json::to_string_pretty(config)?.as_bytes())?;
         file.write_all(b"\n")?;
         file.sync_all()?;
-        fs::rename(&temporary, path)
-            .wrap_err_with(|| format!("could not save {}", path.display()))?;
         Ok(())
     })();
+    drop(file);
+    let result = write_result.and_then(|()| {
+        fs::rename(&temporary, path).wrap_err_with(|| format!("could not save {}", path.display()))
+    });
     if result.is_err() {
         let _ = fs::remove_file(temporary);
     }

@@ -2329,7 +2329,7 @@ mod tests {
                 .focus_handle(cx)
                 .focus(window, cx)
         });
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("45");
         cx.update(|_, cx| {
             assert_eq!(
@@ -2373,7 +2373,7 @@ mod tests {
                 .focus_handle(cx)
                 .focus(window, cx)
         });
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes(crate::text_input::SELECT_ALL_KEYSTROKE);
         cx.simulate_input("0");
         cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();

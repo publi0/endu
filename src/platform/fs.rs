@@ -44,3 +44,17 @@ pub fn owner_only(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptio
     }
     options
 }
+
+/// Flushes directory metadata on Unix. On Windows directories cannot be opened
+/// with `File::open` or flushed with `FlushFileBuffers`.
+pub fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(path)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}

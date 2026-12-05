@@ -619,35 +619,42 @@ impl RecordingRecovery {
         }
         let path = self.directory.join(format!("{}.json", entry.id));
         let temporary = path.with_extension("json.tmp");
-        let mut file = private_file(&temporary)?;
-        file.write_all(&serde_json::to_vec(entry).map_err(io::Error::other)?)?;
-        file.sync_all()?;
+        {
+            let mut file = private_file(&temporary)?;
+            file.write_all(&serde_json::to_vec(entry).map_err(io::Error::other)?)?;
+            file.sync_all()?;
+        }
         fs::rename(temporary, path)?;
-        File::open(self.directory.as_ref())?.sync_all()
+        crate::platform::fs::sync_dir(self.directory.as_ref())
     }
 
     fn save_audio(&self, id: &str, samples: &[f32]) -> io::Result<()> {
         private_directory(&self.directory)?;
         let path = self.audio_path(id)?;
         let temporary = path.with_extension("wav.tmp");
-        let file = private_file(&temporary)?;
-        let mut writer = hound::WavWriter::new(
-            file,
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: SAMPLE_RATE,
-                bits_per_sample: 32,
-                sample_format: hound::SampleFormat::Float,
-            },
-        )
-        .map_err(io::Error::other)?;
-        for sample in samples {
-            writer.write_sample(*sample).map_err(io::Error::other)?;
+        {
+            let file = private_file(&temporary)?;
+            let mut writer = hound::WavWriter::new(
+                file,
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: SAMPLE_RATE,
+                    bits_per_sample: 32,
+                    sample_format: hound::SampleFormat::Float,
+                },
+            )
+            .map_err(io::Error::other)?;
+            for sample in samples {
+                writer.write_sample(*sample).map_err(io::Error::other)?;
+            }
+            writer.finalize().map_err(io::Error::other)?;
         }
-        writer.finalize().map_err(io::Error::other)?;
-        File::open(&temporary)?.sync_all()?;
+        OpenOptions::new()
+            .write(true)
+            .open(&temporary)?
+            .sync_all()?;
         fs::rename(temporary, path)?;
-        File::open(self.directory.as_ref())?.sync_all()
+        crate::platform::fs::sync_dir(self.directory.as_ref())
     }
 
     fn begin(&self, samples: &[f32], application: Option<&str>) -> RecoveryEntry {

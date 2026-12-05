@@ -812,7 +812,7 @@ mod tests {
                 "Claude Code\nNimbus-Files, GPUI".into(),
             ));
         });
-        cx.simulate_keystrokes("cmd-v");
+        cx.simulate_keystrokes(crate::text_input::PASTE_KEYSTROKE);
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(
@@ -826,7 +826,7 @@ mod tests {
                 "Good Name, https://invalid".into(),
             ))
         });
-        cx.simulate_keystrokes("cmd-v");
+        cx.simulate_keystrokes(crate::text_input::PASTE_KEYSTROKE);
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(view.read(cx).preferences.terms.len(), 4);

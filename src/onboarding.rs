@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::path::Path;
 
 pub use crate::platform::permissions::{open_permission_settings, request_microphone};
@@ -111,7 +111,8 @@ pub(crate) fn record_pending_at(directory: &Path) -> color_eyre::Result<()> {
     .open(&path)?;
     crate::platform::fs::restrict_to_owner(&path)?;
     file.sync_all()?;
-    File::open(directory)?.sync_all()?;
+    drop(file);
+    crate::platform::fs::sync_dir(directory)?;
     Ok(())
 }
 
@@ -119,13 +120,16 @@ pub(crate) fn record_completion_at(directory: &Path) -> color_eyre::Result<()> {
     fs::create_dir_all(directory)?;
     let destination = directory.join("onboarding-complete");
     let temporary = directory.join(".onboarding-complete.tmp");
-    let file =
-        crate::platform::fs::owner_only(OpenOptions::new().create(true).truncate(true).write(true))
-            .open(&temporary)?;
-    crate::platform::fs::restrict_to_owner(&temporary)?;
-    file.sync_all()?;
+    {
+        let file = crate::platform::fs::owner_only(
+            OpenOptions::new().create(true).truncate(true).write(true),
+        )
+        .open(&temporary)?;
+        crate::platform::fs::restrict_to_owner(&temporary)?;
+        file.sync_all()?;
+    }
     fs::rename(temporary, destination)?;
-    File::open(directory)?.sync_all()?;
+    crate::platform::fs::sync_dir(directory)?;
     Ok(())
 }
 

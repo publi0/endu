@@ -507,10 +507,10 @@ mod tests {
         assert_eq!(
             keys(&control_chord(v, false, |_| 0)),
             [
-                (VK_CONTROL, false),
+                (VK_LCONTROL, false),
                 (v, false),
                 (v, true),
-                (VK_CONTROL, true)
+                (VK_LCONTROL, true)
             ]
         );
         assert_eq!(
