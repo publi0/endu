@@ -707,7 +707,9 @@ impl XInput2Monitor {
                 }
             }
             Event::XinputRawButtonPress(ev) => match ev.detail {
-                4..=7 => hook.activity.mark_interaction(InputEvent::MouseDown),
+                4..=7 => {
+                    let _ = hook.activity.mark_interaction(InputEvent::MouseDown);
+                }
                 1 | 2 | 3 | 8 | 9 => {
                     let _ = hook.observe(InputEvent::MouseDown, now, false);
                 }

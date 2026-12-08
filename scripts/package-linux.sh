@@ -26,12 +26,16 @@ rm -rf "$staging"
 mkdir -p "$staging"
 cp "$root/target/release/voice-control" "$staging/endu"
 chmod 0755 "$staging/endu"
+cp "$root/resources/brand/endu-icon.svg" "$staging/endu.svg"
+chmod 0644 "$staging/endu.svg"
 cp "$root/scripts/install-linux.sh" "$staging/install-linux.sh"
-chmod 0755 "$staging/install-linux.sh"
+cp "$root/scripts/setup-gnome-shortcuts.sh" "$staging/setup-gnome-shortcuts.sh"
+cp "$root/scripts/uninstall-linux.sh" "$staging/uninstall-linux.sh"
+chmod 0755 "$staging/install-linux.sh" "$staging/setup-gnome-shortcuts.sh" "$staging/uninstall-linux.sh"
 
 archive="$root/target/app/Endu-${version}-linux-${arch_tag}.tar.gz"
 rm -f "$archive"
-tar -C "$staging" -czf "$archive" endu install-linux.sh
+tar -C "$staging" -czf "$archive" endu endu.svg install-linux.sh setup-gnome-shortcuts.sh uninstall-linux.sh
 
 if command -v sha256sum >/dev/null 2>&1; then
   hash=$(sha256sum "$archive" | awk '{print $1}')

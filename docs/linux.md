@@ -15,10 +15,20 @@ systemd, GNOME Keyring (`libsecret`) and glibc 2.34.
 If you do **not** have `sudo` / administrator privileges on your RHEL 9.9
 workstation:
 
-1. **Install without root**: build `Endu-<version>-linux-x64.tar.gz` on an EL9
-   machine or container (glibc 2.34), copy the tarball to your workstation, and
-   run `scripts/install-linux.sh` — it installs strictly into `~/.local/bin/endu`
-   and `~/.local/share/applications/endu.desktop`.
+1. **Install without root (one command)**: build
+   `Endu-<version>-linux-x64.tar.gz` on an EL9 machine or container (glibc
+   2.34), copy the tarball to your workstation, extract it, and run:
+   ```sh
+   tar -xzf Endu-<version>-linux-x64.tar.gz
+   ./install-linux.sh --autostart
+   ```
+   This installs `~/.local/bin/endu`, the SVG app icon, the desktop launcher
+   (`~/.local/share/applications/endu.desktop`, with Toggle/Cancel actions),
+   Launch at Login (`~/.config/autostart/endu.desktop`), and automatically
+   registers GNOME Custom Shortcuts (`<Super><Alt>space` for `endu toggle`,
+   `<Super><Alt>Escape` for `endu cancel`) when running on GNOME Wayland.
+   Customize shortcuts anytime with `./setup-gnome-shortcuts.sh --toggle "<Super>d"`
+   or remove everything cleanly with `./uninstall-linux.sh`.
 2. **Zero external clipboard or X11 tools needed**: Endu uses an in-process
    `x11rb` backend for clipboard read/write/restore (works on both Xorg and
    GNOME 40 XWayland without `xclip` or `wl-clipboard`), foreground verification
