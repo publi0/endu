@@ -327,7 +327,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                     let window = show_window.clone();
                     let start = show_listener.clone();
                     let hist = show_history.clone();
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         if let Err(error) =
                             crate::app_window::open_or_focus(&window, start, hist, cx)
                         {
