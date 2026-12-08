@@ -1,5 +1,7 @@
 //! Comparing semantic versions, for detecting an installed update.
 
+#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+
 fn parse_semver(value: &str) -> Option<(Vec<u64>, Option<&str>)> {
     let without_build = value.trim().split('+').next()?;
     let (core, pre) = match without_build.split_once('-') {

@@ -2,6 +2,8 @@
 //! holds the actions its menu sends to the app, the activity its icon
 //! shows and the text of its rows.
 
+#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+
 use std::collections::BTreeSet;
 
 use crate::dictation_indicator::DictationIndicatorEvent;

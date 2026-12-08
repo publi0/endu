@@ -433,7 +433,11 @@ pub(crate) const POSITIVE: ThemeColor = ThemeColor::Positive;
 pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
 pub(crate) const CONTROL_TEXT_SIZE: f32 = 12.0;
 pub(crate) const CONTROL_RADIUS: f32 = 6.0;
-pub(crate) const SETTINGS_CONTROL_WIDTH: f32 = 320.0;
+pub(crate) const SETTINGS_CONTROL_WIDTH: f32 = if cfg!(target_os = "linux") {
+    344.0
+} else {
+    320.0
+};
 pub(crate) const NUMBER_INPUT_WIDTH: f32 = 96.0;
 pub(crate) const TEXT_INPUT_HEIGHT: f32 = CONTROL_HEIGHT;
 pub(crate) const MULTILINE_INPUT_HEIGHT: f32 = 76.0;
