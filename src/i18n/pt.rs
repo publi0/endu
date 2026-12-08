@@ -503,7 +503,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("Jul", "jul"),
     ("Jun", "jun"),
     ("Keep", "Manter"),
-    ("Keep ready (fast)", "Manter pronto (rápido)"),
+    ("Keep ready (fast)", "Manter pronto"),
     (
         "Keeps the dictation on the clipboard when Endu detects a paste error or the destination changes.",
         "Deixa o ditado na área de transferência quando o Endu detecta um erro ao colar ou a mudança do destino.",
@@ -849,7 +849,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Release to save or add key",
         "Solte para salvar ou adicione uma tecla",
     ),
-    ("Release when idle", "Liberar quando ocioso"),
+    ("Release when idle", "Liberar ocioso"),
     ("Remove", "Remover"),
     ("Remove ellipses", "Remover reticências"),
     (

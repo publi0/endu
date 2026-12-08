@@ -503,7 +503,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("Jul", "jul"),
     ("Jun", "jun"),
     ("Keep", "Mantener"),
-    ("Keep ready (fast)", "Mantener listo (rápido)"),
+    ("Keep ready (fast)", "Mantener listo"),
     (
         "Keeps the dictation on the clipboard when Endu detects a paste error or the destination changes.",
         "Deja el dictado en el portapapeles cuando Endu detecta un error al pegar o un cambio de destino.",
@@ -682,7 +682,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ),
     ("Numerals", "Cifras"),
     ("Oct", "oct"),
-    ("Off", "Desactivado"),
+    ("Off", "Apagado"),
     (
         "Only long names with one changed letter and a single clear match; URLs and code stay unchanged",
         "Solo nombres largos con una letra cambiada y una única coincidencia clara; las URL y el código no cambian",
