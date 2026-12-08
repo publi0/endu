@@ -1,4 +1,7 @@
-#![cfg_attr(target_os = "windows", allow(dead_code, unused_imports))]
+#![cfg_attr(
+    any(target_os = "windows", target_os = "linux"),
+    allow(dead_code, unused_imports)
+)]
 
 //! The `platform` API on targets without a native port yet. Each item keeps
 //! the macOS signature and does the least surprising thing: report nothing

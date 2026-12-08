@@ -41,7 +41,7 @@ unset MODEL_API_KEY
 unset HEX_SKIP_SHADER_BUILD
 
 run_step "Formatting" cargo fmt --all --check
-run_step "Shell syntax" sh -n scripts/build-app.sh scripts/write-cask.sh
+run_step "Shell syntax" sh -n scripts/build-app.sh scripts/write-cask.sh scripts/package-linux.sh scripts/install-linux.sh
 run_step "Bash syntax" bash -n scripts/check-local.sh
 run_step "Release and signing automation tests" python3 -m unittest discover -s scripts -p 'test_*.py' -v
 run_step "Whitespace" git diff --check

@@ -140,7 +140,13 @@ pub(crate) fn unavailable_message(provider: &str) -> String {
             "Windows Credential Manager did not allow Endu to read the {provider} key. Open Providers and press Test to check access."
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        format!(
+            "The system keyring did not allow Endu to read the {provider} key. Unlock your keyring and press Test in Providers."
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         format!(
             "macOS did not allow Endu to read the {provider} key. Open Providers and press Test to allow access."

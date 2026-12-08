@@ -1567,6 +1567,28 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Top or bottom of the visible display area, clear of the taskbar.",
         "Em cima ou embaixo da área visível da tela, longe da barra de tarefas.",
     ),
+    (
+        "Add a key in Providers, then choose its models in Models. Keys stay in the system keyring.",
+        "Adicione uma chave em Provedores e escolha os modelos em Modelos. As chaves ficam no chaveiro do sistema.",
+    ),
+    (
+        "Keys added here are stored in the system keyring.",
+        "As chaves adicionadas aqui ficam guardadas no chaveiro do sistema.",
+    ),
+    ("Move to system keyring", "Mover para o chaveiro do sistema"),
+    (
+        "Stored in the system keyring, never in a file",
+        "Guardada no chaveiro do sistema, nunca num arquivo",
+    ),
+    (
+        "Read from openrouter.json in plain text; moving it to the system keyring is safer",
+        "Lida do openrouter.json em texto puro; movê-la para o chaveiro do sistema é mais seguro",
+    ),
+    ("Uses the system keyring", "Usa o chaveiro do sistema"),
+    (
+        "Top or bottom of the visible display area, clear of panels.",
+        "Em cima ou embaixo da área visível da tela, longe dos painéis.",
+    ),
     ("Import / export", "Importar / exportar"),
     ("older records excluded", "registros antigos excluídos"),
     ("transcribing", "transcrevendo"),

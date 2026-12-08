@@ -44,7 +44,25 @@ mod windows_pure {
     pub(crate) mod keymap;
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{
+    app, appearance, audio, clamshell, credentials, dictation_hud, event_tap, foreground,
+    hud_screen, input_state, keyboard, keycaps, login_item, paste, paste_notice, permission_guide,
+    permissions, recording_environment, status_item, text, update_check,
+};
+// Pure Linux parsers and evdev key translation; check them on every test run.
+#[cfg(all(test, not(target_os = "linux")))]
+#[path = "linux"]
+#[allow(dead_code)]
+mod linux_pure {
+    mod key_events;
+    pub(crate) mod keymap;
+    mod parsers;
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use fallback::{
     app, appearance, audio, clamshell, credentials, dictation_hud, event_tap, foreground,
     hud_screen, input_state, keyboard, keycaps, login_item, paste, paste_notice, permission_guide,

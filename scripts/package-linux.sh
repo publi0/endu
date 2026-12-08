@@ -1,0 +1,43 @@
+#!/usr/bin/env sh
+# Builds the release binary and packages target/app/Endu-<version>-linux-<arch>.tar.gz.
+# Run on Linux from the repository root.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+
+version=$(sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"/\1/p' Cargo.toml | head -n 1)
+if [ -z "$version" ]; then
+  echo "Cargo.toml has no X.Y.Z package version" >&2
+  exit 1
+fi
+
+arch=$(uname -m)
+case "$arch" in
+  x86_64) arch_tag="x64" ;;
+  aarch64|arm64) arch_tag="arm64" ;;
+  *) arch_tag="$arch" ;;
+esac
+
+cargo build --release --locked --bin voice-control
+
+staging="$root/target/app/linux"
+rm -rf "$staging"
+mkdir -p "$staging"
+cp "$root/target/release/voice-control" "$staging/endu"
+chmod 0755 "$staging/endu"
+cp "$root/scripts/install-linux.sh" "$staging/install-linux.sh"
+chmod 0755 "$staging/install-linux.sh"
+
+archive="$root/target/app/Endu-${version}-linux-${arch_tag}.tar.gz"
+rm -f "$archive"
+tar -C "$staging" -czf "$archive" endu install-linux.sh
+
+if command -v sha256sum >/dev/null 2>&1; then
+  hash=$(sha256sum "$archive" | awk '{print $1}')
+else
+  hash=$(shasum -a 256 "$archive" | awk '{print $1}')
+fi
+
+printf '%s\n' "$archive"
+printf 'sha256 %s\n' "$hash"
