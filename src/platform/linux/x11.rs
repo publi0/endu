@@ -461,12 +461,11 @@ fn handle_selection_event(
                     {
                         property = dest;
                     }
-                } else if req.target == atoms.utf8_string
+                } else if (req.target == atoms.utf8_string
                     || req.target == atoms.text_plain_utf8
                     || req.target == atoms.text
-                    || req.target == atoms.string
-                {
-                    if conn
+                    || req.target == atoms.string)
+                    && conn
                         .change_property8(
                             PropMode::REPLACE,
                             req.requestor,
@@ -475,9 +474,8 @@ fn handle_selection_event(
                             text.as_bytes(),
                         )
                         .is_ok()
-                    {
-                        property = dest;
-                    }
+                {
+                    property = dest;
                 }
             }
             let notify = SelectionNotifyEvent {
