@@ -150,19 +150,24 @@ pub fn parse_xprop_pid(output: &str) -> Option<i32> {
 
 /// Parses XDG portal `color-scheme` (`<<uint32 1>>` / `uint32 1`) or
 /// `gsettings` (`'prefer-dark'`).
+///
+/// Returns `None` for "no preference" (`uint32 0`, `'default'`) so callers on
+/// GNOME 40 (RHEL 9) fall through to `gtk-theme` (`'Adwaita-dark'`).
 pub fn parse_dark_scheme(output: &str) -> Option<bool> {
     let lower = output.to_ascii_lowercase();
     if lower.contains("prefer-dark") || lower.contains("uint32 1") {
         return Some(true);
     }
-    if lower.contains("prefer-light")
-        || lower.contains("default")
-        || lower.contains("uint32 2")
-        || lower.contains("uint32 0")
-    {
+    if lower.contains("prefer-light") || lower.contains("uint32 2") {
         return Some(false);
     }
     None
+}
+
+/// Strips Linux's trailing `" (deleted)"` suffix from `/proc/self/exe` after an
+/// in-place binary replacement so autostart entries stay valid.
+pub fn strip_deleted_suffix(path: &str) -> &str {
+    path.strip_suffix(" (deleted)").unwrap_or(path)
 }
 
 /// Builds an XDG Autostart `.desktop` entry pointing at `executable`.
@@ -323,12 +328,39 @@ pub fn parse_mutter_monitors(output: &str) -> Vec<MonitorChoice> {
     monitors
 }
 
+/// Result of `org.freedesktop.Secret.Service.SearchItems`: whether matching
+/// items exist in the unlocked and/or locked collections.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SecretSearchResult {
+    pub has_unlocked: bool,
+    pub has_locked: bool,
+}
+
+/// Parses `gdbus` output from `org.freedesktop.Secret.Service.SearchItems`,
+/// e.g. `"(@ao [], @ao [])"` or `"(['/org/freedesktop/secrets/collection/login/1'], @ao [])"`.
+pub fn parse_secret_search_items(output: &str) -> Option<SecretSearchResult> {
+    let first_open = output.find('[')?;
+    let first_close = first_open + output[first_open..].find(']')?;
+    let rest = &output[first_close + 1..];
+    let second_open = rest.find('[')?;
+    let second_close = second_open + rest[second_open..].find(']')?;
+    let unlocked = &output[first_open + 1..first_close];
+    let locked = &rest[second_open + 1..second_close];
+    Some(SecretSearchResult {
+        has_unlocked: unlocked.contains("/org/freedesktop/secrets"),
+        has_locked: locked.contains("/org/freedesktop/secrets"),
+    })
+}
+
 /// Whether an evdev device name belongs to a virtual injection daemon
 /// (`ydotool`, `dotool`, or Endu's own `/dev/uinput` keyboard) that should be
 /// ignored to avoid feedback loops.
 pub fn is_virtual_input_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("ydotool") || lower.contains("dotool") || lower.contains("endu virtual")
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "ydotoold virtual device" | "ydotool virtual device" | "endu virtual keyboard"
+    )
 }
 
 #[cfg(test)]
@@ -412,7 +444,20 @@ eDP-1 connected 1920x1080+1920+0 (normal) 309mm x 174mm";
     fn parses_dark_scheme_and_autostart_desktop() {
         assert_eq!(parse_dark_scheme("(<uint32 1>,)"), Some(true));
         assert_eq!(parse_dark_scheme("'prefer-dark'\n"), Some(true));
-        assert_eq!(parse_dark_scheme("'default'\n"), Some(false));
+        assert_eq!(parse_dark_scheme("(<uint32 2>,)"), Some(false));
+        assert_eq!(parse_dark_scheme("'prefer-light'\n"), Some(false));
+        // "No preference" returns None so GNOME 40 falls through to gtk-theme.
+        assert_eq!(parse_dark_scheme("(<uint32 0>,)"), None);
+        assert_eq!(parse_dark_scheme("'default'\n"), None);
+
+        assert_eq!(
+            strip_deleted_suffix("/home/user/.local/bin/endu (deleted)"),
+            "/home/user/.local/bin/endu"
+        );
+        assert_eq!(
+            strip_deleted_suffix("/home/user/.local/bin/endu"),
+            "/home/user/.local/bin/endu"
+        );
 
         let desktop = format_autostart_desktop("/home/user/.local/bin/endu");
         assert!(autostart_desktop_enabled(
@@ -466,5 +511,27 @@ eDP-1 connected 1920x1080+1920+0 (normal) 309mm x 174mm";
         assert_eq!(mutter_monitors[0].id, monitor_id_for_output("DP-1"));
         assert_eq!(mutter_monitors[0].name, "DP-1 — DELL U2723QE");
         assert_eq!(mutter_monitors[1].name, "eDP-1");
+
+        assert_eq!(
+            parse_secret_search_items("(@ao [], @ao [])"),
+            Some(SecretSearchResult {
+                has_unlocked: false,
+                has_locked: false,
+            })
+        );
+        assert_eq!(
+            parse_secret_search_items("(['/org/freedesktop/secrets/collection/login/4'], @ao [])"),
+            Some(SecretSearchResult {
+                has_unlocked: true,
+                has_locked: false,
+            })
+        );
+        assert_eq!(
+            parse_secret_search_items("(@ao [], ['/org/freedesktop/secrets/collection/login/4'])"),
+            Some(SecretSearchResult {
+                has_unlocked: false,
+                has_locked: true,
+            })
+        );
     }
 }

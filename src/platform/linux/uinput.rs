@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -124,17 +124,15 @@ impl VirtualKeyboard {
             return false;
         }
         thread::sleep(Duration::from_millis(8));
-        if !self.emit(EV_KEY, KEY_V, 1) || !self.sync() {
-            let _ = self.emit(EV_KEY, KEY_LEFTCTRL, 0);
-            let _ = self.sync();
-            return false;
+        let v_down = self.emit(EV_KEY, KEY_V, 1) && self.sync();
+        if v_down {
+            thread::sleep(Duration::from_millis(8));
         }
-        thread::sleep(Duration::from_millis(8));
-        let ok = self.emit(EV_KEY, KEY_V, 0)
-            && self.sync()
-            && self.emit(EV_KEY, KEY_LEFTCTRL, 0)
-            && self.sync();
-        ok
+        // Always release both keys without short-circuiting so Ctrl never
+        // remains stuck on the virtual device after a partial write error.
+        let v_up = !v_down || (self.emit(EV_KEY, KEY_V, 0) & self.sync());
+        let ctrl_up = self.emit(EV_KEY, KEY_LEFTCTRL, 0) & self.sync();
+        v_down && v_up && ctrl_up
     }
 
     fn send_return(&mut self) -> bool {
@@ -142,7 +140,7 @@ impl VirtualKeyboard {
             return false;
         }
         thread::sleep(Duration::from_millis(8));
-        self.emit(EV_KEY, KEY_ENTER, 0) && self.sync()
+        self.emit(EV_KEY, KEY_ENTER, 0) & self.sync()
     }
 }
 
@@ -155,16 +153,29 @@ impl Drop for VirtualKeyboard {
     }
 }
 
+static KEYBOARD: Mutex<Option<VirtualKeyboard>> = Mutex::new(None);
+
 fn with_keyboard(f: impl FnOnce(&mut VirtualKeyboard) -> bool) -> bool {
-    static KEYBOARD: OnceLock<Mutex<Option<VirtualKeyboard>>> = OnceLock::new();
-    let slot = KEYBOARD.get_or_init(|| Mutex::new(VirtualKeyboard::open()));
-    let Ok(mut guard) = slot.lock() else {
+    let Ok(mut guard) = KEYBOARD.lock() else {
         return false;
     };
+    if guard.is_none() {
+        *guard = VirtualKeyboard::open();
+    }
     let Some(keyboard) = guard.as_mut() else {
         return false;
     };
     f(keyboard)
+}
+
+/// Pre-opens the virtual keyboard on a background thread so Mutter/libinput
+/// attaches it before the first dictation finishes.
+pub fn warm_up() {
+    let _ = std::thread::Builder::new()
+        .name("endu-uinput-warmup".into())
+        .spawn(|| {
+            let _ = with_keyboard(|_| true);
+        });
 }
 
 pub fn send_ctrl_v() -> bool {

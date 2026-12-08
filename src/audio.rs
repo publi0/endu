@@ -1508,11 +1508,17 @@ fn build_stream<T: SizedSample>(
     convert: impl Fn(T) -> f32 + Send + 'static,
 ) -> Result<Stream> {
     let sample_rate = config.sample_rate;
+    #[cfg(target_os = "linux")]
+    let mut clock_anchor = StreamClockAnchor::new();
     device
         .build_input_stream(
             *config,
             move |data: &[T], info| {
-                let captured_through = captured_through(info, data.len() / channels, sample_rate);
+                let frames = data.len() / channels;
+                #[cfg(target_os = "linux")]
+                let captured_through = clock_anchor.captured_through(info, frames, sample_rate);
+                #[cfg(not(target_os = "linux"))]
+                let captured_through = captured_through(info, frames, sample_rate);
                 sink.send_with(captured_through, |out| {
                     mono_into(
                         data,
@@ -1529,6 +1535,7 @@ fn build_stream<T: SizedSample>(
         .wrap_err_with(|| format!("could not open {} microphone stream", T::FORMAT))
 }
 
+#[cfg(not(target_os = "linux"))]
 fn captured_through(
     info: &cpal::InputCallbackInfo,
     frames: usize,
@@ -1538,6 +1545,59 @@ fn captured_through(
     let nanos = (frames as u128 * 1_000_000_000 / u128::from(sample_rate)) as u64;
     let duration = Duration::from_nanos(nanos);
     captured_at.checked_add(duration).unwrap_or(captured_at)
+}
+
+/// Anchors cpal's relative ALSA/PipeWire stream timestamps onto Linux's
+/// `CLOCK_MONOTONIC` (`CaptureInstant::now()`) so audio chunks share the exact
+/// same clock domain as `evdev` shortcut timestamps.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+struct StreamClockAnchor {
+    offset_nanos: Option<i128>,
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+impl StreamClockAnchor {
+    const MAX_DRIFT_NANOS: i128 = 250_000_000;
+
+    const fn new() -> Self {
+        Self { offset_nanos: None }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn captured_through(
+        &mut self,
+        info: &cpal::InputCallbackInfo,
+        frames: usize,
+        sample_rate: u32,
+    ) -> CaptureInstant {
+        let stream_nanos = CaptureInstant::from_stream(info.timestamp().capture).as_nanos();
+        let chunk_nanos = (frames as u128 * 1_000_000_000 / u128::from(sample_rate)) as u64;
+        self.anchor_relative(stream_nanos, CaptureInstant::now().as_nanos(), chunk_nanos)
+    }
+
+    fn anchor_relative(
+        &mut self,
+        stream_nanos: u64,
+        now_nanos: u64,
+        chunk_nanos: u64,
+    ) -> CaptureInstant {
+        let expected_start = i128::from(now_nanos.saturating_sub(chunk_nanos));
+        let stream = i128::from(stream_nanos);
+        let offset = match self.offset_nanos {
+            Some(existing)
+                if (stream + existing - expected_start).abs() <= Self::MAX_DRIFT_NANOS =>
+            {
+                existing
+            }
+            _ => {
+                let fresh = expected_start - stream;
+                self.offset_nanos = Some(fresh);
+                fresh
+            }
+        };
+        let anchored_start = u64::try_from((stream + offset).max(0)).unwrap_or(u64::MAX);
+        CaptureInstant::from_nanos(anchored_start.saturating_add(chunk_nanos))
+    }
 }
 
 #[cfg(test)]
@@ -2545,5 +2605,25 @@ mod tests {
         recovery.request_selection_change(2, now + Duration::from_millis(100));
         assert!(recovery.blocks_audio());
         assert!(recovery.should_attempt(now + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn stream_clock_anchor_maps_relative_stream_time_and_reanchors_after_xrun() {
+        let mut anchor = StreamClockAnchor::new();
+        let boot_base = 500_000_000_000u64; // 500s uptime
+        let chunk = 10_000_000u64; // 10ms chunk
+
+        // First callback: stream timestamp starts near 0 while system clock is at 500s.
+        let t1 = anchor.anchor_relative(0, boot_base + chunk, chunk);
+        assert_eq!(t1.as_nanos(), boot_base + chunk);
+
+        // Steady advance: stream advances by 10ms, callback arrives 2ms late (within drift window).
+        let t2 = anchor.anchor_relative(chunk, boot_base + 2 * chunk + 2_000_000, chunk);
+        assert_eq!(t2.as_nanos(), boot_base + 2 * chunk);
+
+        // Xrun / graph reset: stream clock resets to 0 after 1s; anchor re-syncs to now.
+        let after_xrun = boot_base + 1_000_000_000;
+        let t3 = anchor.anchor_relative(0, after_xrun + chunk, chunk);
+        assert_eq!(t3.as_nanos(), after_xrun + chunk);
     }
 }

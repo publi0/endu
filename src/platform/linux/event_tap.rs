@@ -44,6 +44,18 @@ const EVIOCGBIT_KEY_96: libc::c_ulong = 0x8060_4521;
 const EVIOCGNAME_256: libc::c_ulong = 0x8100_4506;
 /// `EVIOCSCLOCKID` — switches evdev timestamps to `CLOCK_MONOTONIC`.
 const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45A0;
+/// `EVIOCSMASK` — filters which event codes wake `poll(2)` (kernel >= 4.4).
+const EVIOCSMASK: libc::c_ulong = 0x4010_4593;
+const EV_SYN: u16 = 0x00;
+const SYN_REPORT: u16 = 0x00;
+const SYN_DROPPED: u16 = 0x03;
+
+#[repr(C)]
+struct InputMask {
+    event_type: u32,
+    codes_size: u32,
+    codes_ptr: u64,
+}
 
 pub struct InputMonitor {
     pub events: Receiver<ObservedInputEvent>,
@@ -80,6 +92,9 @@ impl InputMonitor {
         match ready_rx.recv() {
             Ok(Ok(count)) => {
                 tracing::info!(devices = count, "Linux evdev input monitor started");
+                if super::util::is_wayland() {
+                    super::uinput::warm_up();
+                }
                 Ok(Self {
                     events,
                     activity,
@@ -148,12 +163,36 @@ impl Drop for InputMonitor {
 struct InputDevice {
     path: PathBuf,
     file: File,
+    monotonic_clock: bool,
+    dropping_until_sync: bool,
 }
 
 fn bit_set(bits: &[u8], code: u16) -> bool {
     let idx = usize::from(code);
     bits.get(idx / 8)
         .is_some_and(|byte| (byte & (1u8 << (idx % 8))) != 0)
+}
+
+fn apply_evdev_masks(fd: RawFd) {
+    // Only let EV_SYN, EV_KEY and EV_REL reach this fd; block high-frequency
+    // REL_X/REL_Y pointer motion so the input thread stays asleep while idle.
+    let mut ev_mask: u32 = (1 << EV_SYN) | (1 << key_events::EV_KEY) | (1 << key_events::EV_REL);
+    let ev_req = InputMask {
+        event_type: 0,
+        codes_size: size_of::<u32>() as u32,
+        codes_ptr: (&raw mut ev_mask) as u64,
+    };
+    let mut rel_mask: u32 = (1 << key_events::REL_WHEEL) | (1 << key_events::REL_HWHEEL);
+    let rel_req = InputMask {
+        event_type: u32::from(key_events::EV_REL),
+        codes_size: size_of::<u32>() as u32,
+        codes_ptr: (&raw mut rel_mask) as u64,
+    };
+    // SAFETY: `ev_req` and `rel_req` point to valid stack masks for the call.
+    unsafe {
+        let _ = libc::ioctl(fd, EVIOCSMASK as _, &ev_req);
+        let _ = libc::ioctl(fd, EVIOCSMASK as _, &rel_req);
+    }
 }
 
 fn open_evdev_device(path: &Path) -> Option<InputDevice> {
@@ -201,14 +240,15 @@ fn open_evdev_device(path: &Path) -> Option<InputDevice> {
     if !is_keyboard && !is_pointer {
         return None;
     }
+    apply_evdev_masks(fd);
     let clock_id = libc::CLOCK_MONOTONIC;
     // SAFETY: Requests `CLOCK_MONOTONIC` timestamps to match `audio::clock_nanos`.
-    unsafe {
-        let _ = libc::ioctl(fd, EVIOCSCLOCKID as _, &clock_id);
-    }
+    let monotonic_clock = unsafe { libc::ioctl(fd, EVIOCSCLOCKID as _, &clock_id) } == 0;
     Some(InputDevice {
         path: path.to_path_buf(),
         file,
+        monotonic_clock,
+        dropping_until_sync: false,
     })
 }
 
@@ -252,8 +292,8 @@ fn open_input_inotify() -> Option<OwnedFd> {
     Some(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn event_instant(event: &RawInputEvent) -> CaptureInstant {
-    if event.tv_sec >= 0 && event.tv_usec >= 0 {
+fn event_instant(event: &RawInputEvent, monotonic_clock: bool) -> CaptureInstant {
+    if monotonic_clock && event.tv_sec >= 0 && event.tv_usec >= 0 {
         let nanos = (event.tv_sec as u64)
             .saturating_mul(1_000_000_000)
             .saturating_add((event.tv_usec as u64).saturating_mul(1_000));
@@ -355,6 +395,19 @@ fn run_evdev_loop(hook: InputHook, wake_fd: OwnedFd, ready: SyncSender<Result<us
                                     raw_buf.as_ptr().add(offset).cast::<RawInputEvent>(),
                                 )
                             };
+                            if event.kind == EV_SYN && event.code == SYN_DROPPED {
+                                device.dropping_until_sync = true;
+                                state.clear();
+                                super::input_state::clear();
+                                hook.interrupted();
+                                continue;
+                            }
+                            if device.dropping_until_sync {
+                                if event.kind == EV_SYN && event.code == SYN_REPORT {
+                                    device.dropping_until_sync = false;
+                                }
+                                continue;
+                            }
                             match key_events::translate(
                                 &mut state,
                                 event.kind,
@@ -366,7 +419,11 @@ fn run_evdev_loop(hook: InputHook, wake_fd: OwnedFd, ready: SyncSender<Result<us
                                     repeat,
                                 }) => {
                                     super::input_state::update(state.flags(), &state.keys);
-                                    let _ = hook.observe(input, event_instant(&event), repeat);
+                                    let _ = hook.observe(
+                                        input,
+                                        event_instant(&event, device.monotonic_clock),
+                                        repeat,
+                                    );
                                 }
                                 Some(TranslatedEvent::Scroll) => {
                                     hook.activity.mark_interaction(InputEvent::MouseDown);

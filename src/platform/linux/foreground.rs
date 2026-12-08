@@ -53,7 +53,8 @@ fn capture_x11_pid() -> Option<i32> {
 }
 
 fn capture_wayland_pid() -> Option<i32> {
-    if let Some(output) = run_output("hyprctl", &["activewindow", "-j"], None, IPC_TIMEOUT)
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        && let Some(output) = run_output("hyprctl", &["activewindow", "-j"], None, IPC_TIMEOUT)
         && output.status.success()
         && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
         && let Some(pid) = value.get("pid").and_then(|v| v.as_i64())
@@ -61,7 +62,8 @@ fn capture_wayland_pid() -> Option<i32> {
     {
         return i32::try_from(pid).ok();
     }
-    if let Some(output) = run_output("swaymsg", &["-t", "get_tree"], None, IPC_TIMEOUT)
+    if std::env::var_os("SWAYSOCK").is_some()
+        && let Some(output) = run_output("swaymsg", &["-t", "get_tree"], None, IPC_TIMEOUT)
         && output.status.success()
         && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
         && let Some(pid) = find_focused_sway_pid(&value)

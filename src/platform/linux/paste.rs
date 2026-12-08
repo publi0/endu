@@ -1,28 +1,109 @@
 //! Linux clipboard and paste/type primitives supporting RHEL 9 GNOME Wayland
-//! (native `/dev/uinput` + `wl-clipboard`/XWayland fallback), wlroots Wayland
+//! (native `/dev/uinput` + XWayland `xclip`/`wl-clipboard`), wlroots Wayland
 //! (`wtype`/`ydotool`), and X11 (`xclip`/`xsel` + `xdotool`).
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, bail, eyre};
 
-use super::util::{IPC_TIMEOUT, is_wayland, run_output, run_success};
+use super::util::{IPC_TIMEOUT, is_gnome, is_wayland, run_output, run_status};
 use crate::app_settings::{COMMAND_KEY_MASK, CONTROL_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK};
 
 static CHANGE_COUNTER: AtomicIsize = AtomicIsize::new(0);
+/// The last transcript Endu wrote to the clipboard, so `restore()` can check
+/// whether the user copied something else during `PASTE_RESTORE_DELAY`.
+static LAST_WRITTEN: Mutex<Option<String>> = Mutex::new(None);
 
 /// How long a post waits for the user to release Shift, Alt, and Super before
 /// injecting Ctrl+V or Return so the shortcut is not turned into another chord.
 const MODIFIER_RELEASE_DEADLINE: Duration = Duration::from_secs(3);
 const MODIFIER_RELEASE_POLL: Duration = Duration::from_millis(10);
 
-/// Preserved clipboard text to restore after pasting.
+/// Preserved clipboard state to restore after pasting.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ClipboardSnapshot {
+    /// `Some("")` means the clipboard was empty; `Some(text)` holds UTF-8 text;
+    /// `None` means the clipboard could not be read as text and should not be
+    /// overwritten on restore.
     text: Option<String>,
+}
+
+/// On GNOME 40 Wayland (RHEL 9), Mutter lacks `wlr-data-control`, so
+/// `wl-copy`/`wl-paste` map a transient window to grab focus and can flash or
+/// dismiss popups. Prefer XWayland `xclip` first when `DISPLAY` is available.
+fn prefer_x11_clipboard() -> bool {
+    !is_wayland() || (is_gnome() && std::env::var_os("DISPLAY").is_some())
+}
+
+fn read_clipboard_text() -> Option<String> {
+    if prefer_x11_clipboard() {
+        read_command(
+            "xclip",
+            &["-selection", "clipboard", "-t", "UTF8_STRING", "-o"],
+        )
+        .or_else(|| read_command("xsel", &["--clipboard", "--output"]))
+        .or_else(|| {
+            is_wayland()
+                .then(|| {
+                    read_command(
+                        "wl-paste",
+                        &["--no-newline", "--type", "text/plain;charset=utf-8"],
+                    )
+                })
+                .flatten()
+        })
+    } else {
+        read_command(
+            "wl-paste",
+            &["--no-newline", "--type", "text/plain;charset=utf-8"],
+        )
+        .or_else(|| {
+            std::env::var_os("DISPLAY").and_then(|_| {
+                read_command(
+                    "xclip",
+                    &["-selection", "clipboard", "-t", "UTF8_STRING", "-o"],
+                )
+                .or_else(|| read_command("xsel", &["--clipboard", "--output"]))
+            })
+        })
+    }
+}
+
+fn write_clipboard_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() && is_wayland() && !prefer_x11_clipboard() {
+        return run_status("wl-copy", &["--clear"], None, IPC_TIMEOUT);
+    }
+    if prefer_x11_clipboard() {
+        run_status(
+            "xclip",
+            &["-selection", "clipboard", "-t", "UTF8_STRING", "-in"],
+            Some(bytes),
+            IPC_TIMEOUT,
+        ) || run_status(
+            "xsel",
+            &["--clipboard", "--input"],
+            Some(bytes),
+            IPC_TIMEOUT,
+        ) || (is_wayland() && run_status("wl-copy", &[], Some(bytes), IPC_TIMEOUT))
+    } else {
+        run_status("wl-copy", &[], Some(bytes), IPC_TIMEOUT)
+            || (std::env::var_os("DISPLAY").is_some()
+                && (run_status(
+                    "xclip",
+                    &["-selection", "clipboard", "-t", "UTF8_STRING", "-in"],
+                    Some(bytes),
+                    IPC_TIMEOUT,
+                ) || run_status(
+                    "xsel",
+                    &["--clipboard", "--input"],
+                    Some(bytes),
+                    IPC_TIMEOUT,
+                )))
+    }
 }
 
 pub struct Clipboard;
@@ -37,62 +118,38 @@ impl Clipboard {
     }
 
     pub fn capture(&self) -> Result<ClipboardSnapshot> {
-        let text = if is_wayland() {
-            read_command("wl-paste", &["--no-newline"]).or_else(|| {
-                std::env::var_os("DISPLAY").and_then(|_| {
-                    read_command("xclip", &["-selection", "clipboard", "-o"])
-                        .or_else(|| read_command("xsel", &["--clipboard", "--output"]))
-                })
-            })
-        } else {
-            read_command("xclip", &["-selection", "clipboard", "-o"])
-                .or_else(|| read_command("xsel", &["--clipboard", "--output"]))
-        };
+        let text = read_clipboard_text().or_else(|| Some(String::new()));
         Ok(ClipboardSnapshot { text })
     }
 
     pub fn write_text(&self, text: &str) -> Result<()> {
-        let bytes = text.as_bytes();
-        let ok = if is_wayland() {
-            run_success("wl-copy", &[], Some(bytes), IPC_TIMEOUT)
-                || (std::env::var_os("DISPLAY").is_some()
-                    && (run_success(
-                        "xclip",
-                        &["-selection", "clipboard", "-in"],
-                        Some(bytes),
-                        IPC_TIMEOUT,
-                    ) || run_success(
-                        "xsel",
-                        &["--clipboard", "--input"],
-                        Some(bytes),
-                        IPC_TIMEOUT,
-                    )))
-        } else {
-            run_success(
-                "xclip",
-                &["-selection", "clipboard", "-in"],
-                Some(bytes),
-                IPC_TIMEOUT,
-            ) || run_success(
-                "xsel",
-                &["--clipboard", "--input"],
-                Some(bytes),
-                IPC_TIMEOUT,
-            )
-        };
-        if !ok {
+        if !write_clipboard_bytes(text.as_bytes()) {
             bail!(
-                "could not write to the Linux clipboard (install `wl-clipboard` on Wayland or `xclip`/`xsel` on X11)"
+                "could not write to the Linux clipboard (install `wl-clipboard` on Wayland or `xclip`/`xsel` on X11/RHEL 9)"
             );
+        }
+        if let Ok(mut guard) = LAST_WRITTEN.lock() {
+            *guard = Some(text.to_owned());
         }
         CHANGE_COUNTER.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
     pub fn restore(&self, snapshot: &ClipboardSnapshot) -> Result<()> {
-        if let Some(text) = &snapshot.text {
-            self.write_text(text)?;
+        let Some(previous) = &snapshot.text else {
+            return Ok(());
+        };
+        // Guard against overwriting a newer copy the user made during
+        // PASTE_RESTORE_DELAY (since Linux has no global change_count counter).
+        let expected = LAST_WRITTEN.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(expected) = expected
+            && let Some(current) = read_clipboard_text()
+            && current != expected
+        {
+            tracing::debug!("clipboard changed externally before restore; keeping user's copy");
+            return Ok(());
         }
+        let _ = write_clipboard_bytes(previous.as_bytes());
         Ok(())
     }
 }
@@ -109,13 +166,13 @@ fn verify_foreground(pid: i32) -> Result<()> {
     if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
         return Ok(());
     }
-    if let Ok(app) = super::foreground::Application::capture()
-        && app.pid() != super::foreground::WAYLAND_UNIDENTIFIED_PID
-        && app.pid() != pid
-    {
-        bail!("the active window changed before posting output");
+    match super::foreground::Application::capture() {
+        Ok(app) if app.pid() == pid => Ok(()),
+        // Known X11/XWayland/Hyprland/Sway target switched to another window
+        // (including an unidentified native Wayland window): defer.
+        Ok(_) => bail!("the active window changed before posting output"),
+        Err(_) => bail!("could not verify the active window before posting output"),
     }
-    Ok(())
 }
 
 /// Waits for Shift, Alt, Super (and Ctrl unless `control_ok`) to be released,
@@ -138,10 +195,10 @@ fn ready_to_post(pid: i32, control_ok: bool) -> Result<()> {
 fn send_return_raw() -> bool {
     if is_wayland() {
         super::uinput::send_return()
-            || run_success("wtype", &["-k", "Return"], None, IPC_TIMEOUT)
-            || run_success("ydotool", &["key", "28:1", "28:0"], None, IPC_TIMEOUT)
+            || run_status("wtype", &["-k", "Return"], None, IPC_TIMEOUT)
+            || run_status("ydotool", &["key", "28:1", "28:0"], None, IPC_TIMEOUT)
     } else {
-        run_success(
+        run_status(
             "xdotool",
             &["key", "--clearmodifiers", "Return"],
             None,
@@ -156,20 +213,20 @@ pub fn post_paste(pid: i32) -> Result<()> {
         // Native /dev/uinput works on GNOME/Mutter (RHEL 9) without extra
         // tools; fall back to wtype (wlroots) or ydotool.
         super::uinput::send_ctrl_v()
-            || run_success(
+            || run_status(
                 "wtype",
                 &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
                 None,
                 IPC_TIMEOUT,
             )
-            || run_success(
+            || run_status(
                 "ydotool",
                 &["key", "29:1", "47:1", "47:0", "29:0"],
                 None,
                 IPC_TIMEOUT,
             )
     } else {
-        run_success(
+        run_status(
             "xdotool",
             &["key", "--clearmodifiers", "ctrl+v"],
             None,
@@ -186,6 +243,10 @@ pub fn post_paste(pid: i32) -> Result<()> {
 }
 
 pub fn post_return(pid: i32) -> Result<()> {
+    // Enter-to-submit must only go to a verified destination process.
+    if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
+        bail!("cannot verify the foreground process on this Wayland session before sending Return");
+    }
     ready_to_post(pid, false)?;
     if send_return_raw() {
         Ok(())
@@ -203,10 +264,10 @@ pub fn type_text(text: &str, pid: i32) -> Result<()> {
         };
         if !segment.is_empty() {
             let ok = if is_wayland() {
-                run_success("wtype", &["--", segment], None, IPC_TIMEOUT)
-                    || run_success("ydotool", &["type", "--", segment], None, IPC_TIMEOUT)
+                run_status("wtype", &["--", segment], None, IPC_TIMEOUT)
+                    || run_status("ydotool", &["type", "--", segment], None, IPC_TIMEOUT)
             } else {
-                run_success(
+                run_status(
                     "xdotool",
                     &["type", "--clearmodifiers", "--", segment],
                     None,

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use color_eyre::eyre::{Result, eyre};
 
-use super::parsers::{autostart_desktop_enabled, format_autostart_desktop};
+use super::parsers::{autostart_desktop_enabled, format_autostart_desktop, strip_deleted_suffix};
 use crate::login_item::LoginItemStatus;
 
 fn autostart_path() -> Result<PathBuf> {
@@ -15,7 +15,8 @@ fn autostart_path() -> Result<PathBuf> {
 }
 
 fn current_executable() -> Result<String> {
-    Ok(std::env::current_exe()?.to_string_lossy().into_owned())
+    let raw = std::env::current_exe()?.to_string_lossy().into_owned();
+    Ok(strip_deleted_suffix(&raw).to_owned())
 }
 
 pub fn status() -> Result<LoginItemStatus> {

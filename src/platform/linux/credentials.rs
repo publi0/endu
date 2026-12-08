@@ -1,13 +1,15 @@
-//! API keys in the Linux Secret Service (GNOME Keyring / KWallet / KeePassXC)
-//! via `secret-tool`. Secrets travel only through stdin/stdout, never argv,
-//! logs or temporary files.
-
-use std::io::Write;
-use std::process::{Command, Stdio};
+//! API keys in the Linux Secret Service (GNOME Keyring / KWallet / KeePassXC).
+//!
+//! Existence checks query `org.freedesktop.Secret.Service.SearchItems` via
+//! `gdbus` so they read only attributes and never decrypt or trigger a keyring
+//! unlock prompt. Secrets travel only through stdin/stdout of `secret-tool`,
+//! never argv, logs or temporary files.
 
 use color_eyre::Result;
 use color_eyre::eyre::bail;
 
+use super::parsers::{SecretSearchResult, parse_secret_search_items};
+use super::util::{IPC_TIMEOUT, run_output, run_status};
 use crate::openrouter::KEYCHAIN_SERVICE;
 
 /// Outcome of reading one secret. Only `Found` ever involved decrypting it.
@@ -37,18 +39,53 @@ fn wipe(bytes: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Queries Secret Service attributes via `SearchItems` without unlocking or
+/// decrypting any item.
+fn search_items(account: &str) -> Option<SecretSearchResult> {
+    let attrs = format!("{{'service': '{KEYCHAIN_SERVICE}', 'account': '{account}'}}");
+    let output = run_output(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.secrets",
+            "--object-path",
+            "/org/freedesktop/secrets",
+            "--method",
+            "org.freedesktop.Secret.Service.SearchItems",
+            &attrs,
+        ],
+        None,
+        IPC_TIMEOUT,
+    )?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_secret_search_items(&String::from_utf8_lossy(&output.stdout))
+}
+
 pub fn read_secret(account: &str) -> SecretRead {
     if cfg!(test) || validate_account(account).is_err() {
         return SecretRead::Missing;
     }
-    let output = match Command::new("secret-tool")
-        .args(["lookup", "service", KEYCHAIN_SERVICE, "account", account])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    {
-        Ok(output) => output,
-        Err(_) => return SecretRead::Missing,
+    // Check lock/presence state first so a locked keyring reports Unavailable
+    // instead of silently looking like Missing.
+    if let Some(found) = search_items(account) {
+        if !found.has_unlocked && !found.has_locked {
+            return SecretRead::Missing;
+        }
+        if !found.has_unlocked && found.has_locked {
+            return SecretRead::Unavailable;
+        }
+    }
+    let Some(output) = run_output(
+        "secret-tool",
+        &["lookup", "service", KEYCHAIN_SERVICE, "account", account],
+        None,
+        IPC_TIMEOUT,
+    ) else {
+        return SecretRead::Unavailable;
     };
     if !output.status.success() {
         return if output.status.code() == Some(1) {
@@ -71,15 +108,7 @@ pub fn item_exists(account: &str) -> bool {
     if cfg!(test) || validate_account(account).is_err() {
         return false;
     }
-    // `secret-tool search` checks attributes and exits 0 when a matching item
-    // exists without printing the secret value.
-    Command::new("secret-tool")
-        .args(["search", "service", KEYCHAIN_SERVICE, "account", account])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    search_items(account).is_some_and(|found| found.has_unlocked || found.has_locked)
 }
 
 pub fn store_secret(account: &str, secret: &str) -> Result<()> {
@@ -88,8 +117,10 @@ pub fn store_secret(account: &str, secret: &str) -> Result<()> {
     }
     validate_account(account)?;
     let label = format!("Endu ({account})");
-    let mut child = Command::new("secret-tool")
-        .args([
+    let mut bytes = secret.as_bytes().to_vec();
+    let ok = run_status(
+        "secret-tool",
+        &[
             "store",
             "--label",
             &label,
@@ -97,25 +128,15 @@ pub fn store_secret(account: &str, secret: &str) -> Result<()> {
             KEYCHAIN_SERVICE,
             "account",
             account,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| {
-            color_eyre::eyre::eyre!(
-                "Could not run `secret-tool`. Install `libsecret-tools` or use an API key environment variable."
-            )
-        })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let mut bytes = secret.as_bytes().to_vec();
-        let write_result = stdin.write_all(&bytes);
-        wipe(&mut bytes);
-        write_result?;
-    }
-    let status = child.wait()?;
-    if !status.success() {
-        bail!("Could not save the key in the system keyring.");
+        ],
+        Some(&bytes),
+        IPC_TIMEOUT,
+    );
+    wipe(&mut bytes);
+    if !ok {
+        bail!(
+            "Could not save the key in the system keyring. Make sure `secret-tool` (`libsecret`) is installed and your keyring is unlocked."
+        );
     }
     Ok(())
 }
@@ -125,14 +146,12 @@ pub fn delete_secret(account: &str) -> Result<()> {
         bail!("System keyring deletes are disabled in tests.");
     }
     validate_account(account)?;
-    let status = Command::new("secret-tool")
-        .args(["clear", "service", KEYCHAIN_SERVICE, "account", account])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|_| color_eyre::eyre::eyre!("Could not run `secret-tool`."))?;
-    if !status.success() {
+    if !run_status(
+        "secret-tool",
+        &["clear", "service", KEYCHAIN_SERVICE, "account", account],
+        None,
+        IPC_TIMEOUT,
+    ) {
         bail!("Could not remove the key from the system keyring.");
     }
     Ok(())

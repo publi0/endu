@@ -2,6 +2,7 @@
 //! `systemd-inhibit`, default output volume fading via `wpctl` (PipeWire) or
 //! `pactl` (PulseAudio), and MPRIS2 media pause/resume via `playerctl`.
 
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
 use super::parsers::{
@@ -10,16 +11,18 @@ use super::parsers::{
 use super::util::{IPC_TIMEOUT, run_output, run_success};
 use crate::volume_fade::{VolumeDevice, VolumeState};
 
-/// Keeps the session out of idle sleep while held, using `systemd-inhibit`.
+/// Keeps the session out of sleep and idle while held, using `systemd-inhibit`
+/// with `PR_SET_PDEATHSIG(SIGTERM)` so it never outlives Endu after SIGKILL.
 pub struct PreventSleep {
     child: Child,
 }
 
 impl PreventSleep {
     pub fn start() -> std::io::Result<Self> {
-        let child = Command::new("systemd-inhibit")
+        let mut command = Command::new("systemd-inhibit");
+        command
             .args([
-                "--what=idle",
+                "--what=sleep:idle",
                 "--who=Endu",
                 "--why=Endu intentional recording",
                 "--mode=block",
@@ -28,8 +31,16 @@ impl PreventSleep {
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        // SAFETY: `prctl(PR_SET_PDEATHSIG, SIGTERM)` is async-signal-safe and
+        // ensures the inhibitor exits automatically if the parent dies.
+        unsafe {
+            command.pre_exec(|| {
+                let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        let child = command.spawn()?;
         Ok(Self { child })
     }
 }

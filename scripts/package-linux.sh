@@ -41,3 +41,9 @@ fi
 
 printf '%s\n' "$archive"
 printf 'sha256 %s\n' "$hash"
+if command -v objdump >/dev/null 2>&1; then
+  max_glibc=$(objdump -T "$staging/endu" 2>/dev/null | sed -n 's/.*GLIBC_\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | sort -V | tail -n 1)
+  if [ -n "$max_glibc" ]; then
+    printf 'max_glibc %s (RHEL 9 baseline is 2.34)\n' "$max_glibc"
+  fi
+fi

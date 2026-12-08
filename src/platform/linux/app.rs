@@ -5,8 +5,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use super::util::{IPC_TIMEOUT, run_output};
 
 const PREFERENCES_FILE: &str = "ui-preferences.json";
+const REDUCE_MOTION_CACHE_TTL: Duration = Duration::from_secs(10);
+static REDUCE_MOTION_CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 
 /// Linux has no macOS Dock.
 pub const HAS_DOCK: bool = false;
@@ -23,17 +28,28 @@ pub fn hide_application() {}
 
 pub fn show_about_panel() {}
 
-/// Checks GNOME's `enable-animations` setting; falls back to `false`.
+/// Checks GNOME's `enable-animations` setting with a bounded timeout and short
+/// cache; falls back to `false`.
 pub fn reduce_motion() -> bool {
-    Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .is_some_and(|value| value.trim() == "false")
+    if let Ok(guard) = REDUCE_MOTION_CACHE.lock()
+        && let Some((captured_at, reduced)) = *guard
+        && captured_at.elapsed() < REDUCE_MOTION_CACHE_TTL
+    {
+        return reduced;
+    }
+    let reduced = run_output(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "enable-animations"],
+        None,
+        IPC_TIMEOUT,
+    )
+    .filter(|output| output.status.success())
+    .and_then(|output| String::from_utf8(output.stdout).ok())
+    .is_some_and(|value| value.trim() == "false");
+    if let Ok(mut guard) = REDUCE_MOTION_CACHE.lock() {
+        *guard = Some((Instant::now(), reduced));
+    }
+    reduced
 }
 
 fn preferences_path() -> Option<PathBuf> {

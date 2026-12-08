@@ -13,7 +13,8 @@ systemd, GNOME Keyring (`libsecret`) and glibc 2.34.
 ### 1. Build dependencies (RHEL 9.9)
 
 Enable CodeReady Linux Builder (CRB) for `-devel` packages, then install build
-dependencies:
+dependencies (on Rocky 9 / AlmaLinux 9, use `sudo dnf config-manager --set-enabled crb`
+instead of `subscription-manager`):
 
 ```sh
 sudo subscription-manager repos --enable codeready-builder-for-rhel-9-x86_64-rpms
@@ -21,6 +22,10 @@ sudo dnf install gcc gcc-c++ pkgconf-pkg-config alsa-lib-devel \
   libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
   fontconfig-devel wayland-devel vulkan-loader-devel
 ```
+
+Note: build on RHEL 9 / Rocky 9 / AlmaLinux 9 (glibc 2.34) if you plan to run
+the binary on RHEL 9.9; binaries built on newer distributions may require a
+newer glibc.
 
 Install Rust (if not already installed):
 
@@ -38,28 +43,37 @@ daemon required:
 ```sh
 sudo usermod -aG input "$USER"
 sudo tee /etc/udev/rules.d/80-endu-input.rules <<'EOF'
-KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
 EOF
+sudo modprobe uinput
+echo uinput | sudo tee /etc/modules-load.d/endu-uinput.conf >/dev/null
 sudo udevadm control --reload-rules
 sudo udevadm trigger /dev/uinput
 ```
 
 Log out and back in so the `input` group applies to your session.
 
+> **Security note:** adding your user to the `input` group grants processes
+> running as your user read access to `/dev/input/event*` and write access to
+> `/dev/uinput`. Only enable this on machines where you trust your desktop
+> session.
+
 ### 3. Runtime utilities on RHEL 9.9
 
 - **Pre-installed on RHEL 9 Workstation**: `gdbus` (GNOME Mutter monitor
-  discovery and XDG portal appearance), `gsettings` (GNOME 40 `gtk-theme`
-  dark-mode detection and animations), `systemd-inhibit`, `wpctl` / `pactl`,
-  `notify-send` (`libnotify`), `secret-tool` (`libsecret`).
+  discovery, XDG portal appearance, Secret Service lookup and `systemd-logind`
+  lid monitoring), `gsettings` (GNOME 40 `gtk-theme` dark-mode detection and
+  animations), `systemd-inhibit`, `wpctl` / `pactl`, `notify-send` (`libnotify`),
+  `secret-tool` (`libsecret`), and Vulkan runtime (`vulkan-loader`,
+  `mesa-vulkan-drivers` — install these explicitly on minimal/VM setups).
 - **Clipboard** (enable EPEL 9 for `wl-clipboard` on Wayland, or `xclip` on
-  XWayland/X11):
+  XWayland/X11 — on GNOME 40, `xclip` avoids `wl-copy` window focus flashes):
   ```sh
   sudo dnf install https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
   sudo dnf install wl-clipboard xclip playerctl
   ```
-- **X11 session (GNOME on Xorg)**: also install `xdotool`, `xprop`
-  (`xorg-x11-utils`) and `xrandr` (`xorg-x11-server-utils`).
+- **X11 session (GNOME on Xorg)**: also install `xdotool` (EPEL) and
+  `/usr/bin/xprop` `/usr/bin/xrandr`.
 
 ## Other distributions
 

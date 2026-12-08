@@ -1,9 +1,11 @@
 //! Laptop lid detection on Linux via `/proc/acpi/button/lid/*/state` and
-//! blocking `acpi_listen` notifications (zero polling when idle).
+//! blocking `systemd-logind` D-Bus `PropertiesChanged` notifications via
+//! `gdbus monitor` (works out of the box on RHEL 9 Workstation without
+//! `acpid`; falls back to `acpi_listen`).
 
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -34,8 +36,34 @@ pub fn closed() -> bool {
     CLOSED.load(Ordering::Acquire)
 }
 
-/// Subscribes once per process to ACPI lid events when `acpi_listen` is
-/// available. Blocks on stdout; never polls.
+fn spawn_lid_monitor() -> Option<(Child, &'static str)> {
+    if let Ok(child) = Command::new("gdbus")
+        .args([
+            "monitor",
+            "--system",
+            "--dest",
+            "org.freedesktop.login1",
+            "--object-path",
+            "/org/freedesktop/login1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        return Some((child, "LidClosed"));
+    }
+    let child = Command::new("acpi_listen")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    Some((child, "button/lid"))
+}
+
+/// Subscribes once per process to `systemd-logind` (or `acpi_listen`) lid
+/// events. Blocks on stdout; never polls.
 pub fn watch() {
     static WATCHING: OnceLock<()> = OnceLock::new();
     if WATCHING.set(()).is_err() {
@@ -47,12 +75,7 @@ pub fn watch() {
     let _ = std::thread::Builder::new()
         .name("endu-lid-watch".into())
         .spawn(|| {
-            let Ok(mut child) = Command::new("acpi_listen")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            else {
+            let Some((mut child, needle)) = spawn_lid_monitor() else {
                 return;
             };
             let Some(stdout) = child.stdout.take() else {
@@ -61,7 +84,10 @@ pub fn watch() {
                 return;
             };
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if !line.to_ascii_lowercase().contains("button/lid") {
+                if !line
+                    .to_ascii_lowercase()
+                    .contains(&needle.to_ascii_lowercase())
+                {
                     continue;
                 }
                 if let Some(state) = query_lid_closed()
