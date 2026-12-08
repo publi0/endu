@@ -53,7 +53,7 @@ pub fn reduce_motion() -> bool {
 }
 
 fn preferences_path() -> Option<PathBuf> {
-    Some(crate::app_paths::application_support_dir().join(PREFERENCES_FILE))
+    Some(crate::app_paths::support_dir().ok()?.join(PREFERENCES_FILE))
 }
 
 static PREFERENCES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| {
@@ -81,7 +81,7 @@ pub fn set_preference(key: &str, value: &str) {
     }
     if let Some(path) = preferences_path()
         && let Ok(bytes) = serde_json::to_vec_pretty(&snapshot)
-        && let Err(error) = crate::app_paths::write_private_file(&path, &bytes)
+        && let Err(error) = crate::app_paths::write_private_file_atomic(&path, &bytes)
     {
         tracing::warn!(%error, "could not persist Linux UI preferences");
     }

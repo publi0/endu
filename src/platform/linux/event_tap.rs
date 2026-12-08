@@ -18,11 +18,11 @@ use std::thread::{self, JoinHandle};
 use color_eyre::eyre::{Result, eyre};
 
 use super::key_events::{self, KeyState, TranslatedEvent};
+use crate::audio::CaptureInstant;
 use crate::doorbell::Doorbell;
-use crate::suppression::hook::{InputHook, InputHookHandle};
+use crate::suppression::hook::{INPUT_QUEUE_CAPACITY, InputControls, InputHook};
 use crate::suppression::{
-    CaptureInstant, InputActivity, InputEvent, ObservedInputEvent, PendingInputAcknowledgement,
-    PendingInputEvents,
+    InputActivity, InputEvent, ObservedInputEvent, PendingInputAcknowledgement, PendingInputEvents,
 };
 
 /// Kernel `struct input_event` layout on 64-bit / standard Linux ABIs.
@@ -61,16 +61,24 @@ pub struct InputMonitor {
     pub events: Receiver<ObservedInputEvent>,
     pub activity: InputActivity,
     pending: PendingInputEvents,
-    handle: InputHookHandle,
+    controls: InputControls,
     wake_fd: OwnedFd,
     worker: Option<JoinHandle<()>>,
 }
 
 impl InputMonitor {
     pub fn start(wake: Arc<Doorbell>) -> Result<Self> {
-        let (hook, events, handle) = InputHook::new(wake);
-        let activity = hook.activity.clone();
-        let pending = hook.pending.clone();
+        let (sender, events) = sync_channel::<ObservedInputEvent>(INPUT_QUEUE_CAPACITY);
+        let activity = InputActivity::default();
+        let controls = InputControls::default();
+        let pending = PendingInputEvents::default();
+        let hook = InputHook::new(
+            sender,
+            wake,
+            activity.clone(),
+            controls.clone(),
+            pending.clone(),
+        );
         // SAFETY: Creates a non-blocking, close-on-exec eventfd for shutdown.
         let wake_raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if wake_raw < 0 {
@@ -99,7 +107,7 @@ impl InputMonitor {
                     events,
                     activity,
                     pending,
-                    handle,
+                    controls,
                     wake_fd,
                     worker: Some(worker),
                 })
@@ -116,19 +124,19 @@ impl InputMonitor {
     }
 
     pub fn set_escape_cancels(&self, enabled: bool) {
-        self.handle.set_escape_cancels(enabled);
+        self.controls.set_escape_cancels(enabled);
     }
 
     pub fn set_suspended(&self, suspended: bool) {
-        self.handle.set_suspended(suspended);
+        self.controls.set_suspended(suspended);
     }
 
     pub fn reset_submit_guard(&self, locked: bool) {
-        self.handle.reset_submit_guard(locked);
+        self.controls.reset_submit_guard(locked);
     }
 
     pub fn submit_epoch(&self) -> u64 {
-        self.handle.submit_epoch()
+        self.controls.submit_epoch()
     }
 
     pub fn pending_events(&self) -> PendingInputEvents {

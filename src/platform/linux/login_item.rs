@@ -40,7 +40,7 @@ pub fn set_enabled(enabled: bool) -> Result<LoginItemStatus> {
         }
         let executable = current_executable()?;
         let content = format_autostart_desktop(&executable);
-        crate::app_paths::write_private_file(&path, content.as_bytes())?;
+        crate::app_paths::write_private_file_atomic(&path, content.as_bytes())?;
     } else if path.exists() {
         fs::remove_file(&path)?;
     }

@@ -64,7 +64,7 @@ pub fn watch_hardware_changes() -> bool {
                         }
                         break;
                     }
-                    crate::audio::notify_hardware_change();
+                    crate::audio::hardware_changed();
                 }
                 // SAFETY: Releases the inotify descriptor on exit.
                 unsafe { libc::close(fd) };
