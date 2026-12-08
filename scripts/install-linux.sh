@@ -3,6 +3,7 @@
 #   - Binary:    ~/.local/bin/endu
 #   - Icon:      ~/.local/share/icons/hicolor/scalable/apps/endu.svg
 #   - Launcher:  ~/.local/share/applications/endu.desktop (with Toggle/Cancel actions)
+#   - Helpers:   ~/.local/share/endu/{setup-gnome-shortcuts.sh,uninstall-linux.sh}
 #   - Autostart: ~/.config/autostart/endu.desktop (with --autostart)
 #   - GNOME shortcuts for `endu toggle` / `endu cancel` (automatic on rootless
 #     GNOME Wayland, or explicitly with --gnome-shortcuts)
@@ -24,14 +25,15 @@ data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 app_dir="$data_home/applications"
 icon_dir="$data_home/icons/hicolor/scalable/apps"
+helper_dir="$data_home/endu"
 autostart_dir="$config_home/autostart"
 target="$bin_dir/endu"
 
 archive_path=""
 enable_autostart=0
 gnome_shortcuts_mode="auto"
-toggle_binding="<Super><Alt>space"
-cancel_binding="<Super><Alt>Escape"
+toggle_binding=""
+cancel_binding=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -74,7 +76,11 @@ while [ "$#" -gt 0 ]; do
 done
 
 tmp_dir=""
+tmp_bin=""
 cleanup() {
+  if [ -n "$tmp_bin" ] && [ -f "$tmp_bin" ]; then
+    rm -f "$tmp_bin"
+  fi
   if [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ]; then
     rm -rf "$tmp_dir"
   fi
@@ -93,11 +99,20 @@ if [ ! -f "$source_dir/endu" ]; then
   exit 1
 fi
 
-mkdir -p "$bin_dir" "$app_dir" "$icon_dir"
+mkdir -p "$bin_dir" "$app_dir" "$icon_dir" "$helper_dir"
 tmp_bin="$target.new.$$"
 cp "$source_dir/endu" "$tmp_bin"
 chmod 0755 "$tmp_bin"
 mv -f "$tmp_bin" "$target"
+tmp_bin=""
+
+# Smoke-test the installed binary right away so glibc / missing library /
+# noexec / fapolicyd issues surface with a clear error during installation.
+if ! version_out=$("$target" --version 2>&1); then
+  printf 'Warning: %s failed to start (%s).\n' "$target" "$version_out" >&2
+  printf 'Check that your home directory is executable (not mounted noexec) and that required system libraries (glibc >= 2.34, libasound, libxkbcommon, libvulkan) are present.\n' >&2
+  exit 1
+fi
 
 icon_value="audio-input-microphone"
 icon_src=""
@@ -112,6 +127,18 @@ if [ -n "$icon_src" ]; then
   icon_value="endu"
 fi
 
+# Persist helper scripts so uninstall and shortcut changes work even after the
+# downloaded tarball is deleted.
+for helper in setup-gnome-shortcuts.sh uninstall-linux.sh; do
+  if [ -f "$source_dir/$helper" ]; then
+    cp "$source_dir/$helper" "$helper_dir/$helper"
+    chmod 0755 "$helper_dir/$helper"
+  elif [ -f "$script_dir/$helper" ]; then
+    cp "$script_dir/$helper" "$helper_dir/$helper"
+    chmod 0755 "$helper_dir/$helper"
+  fi
+done
+
 cat >"$app_dir/endu.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -124,7 +151,7 @@ Icon=$icon_value
 Terminal=false
 Categories=Utility;Audio;AudioVideo;
 Keywords=dictation;voice;speech;microphone;transcription;
-StartupWMClass=Endu
+StartupWMClass=endu
 Actions=Toggle;Cancel;
 
 [Desktop Action Toggle]
@@ -158,16 +185,11 @@ fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$app_dir" >/dev/null 2>&1 || true
 fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -f -t "$data_home/icons/hicolor" >/dev/null 2>&1 || true
-fi
-
-# Locate setup-gnome-shortcuts.sh in the tarball or alongside this script.
-shortcuts_helper=""
-if [ -f "$source_dir/setup-gnome-shortcuts.sh" ]; then
-  shortcuts_helper="$source_dir/setup-gnome-shortcuts.sh"
-elif [ -f "$script_dir/setup-gnome-shortcuts.sh" ]; then
-  shortcuts_helper="$script_dir/setup-gnome-shortcuts.sh"
+hicolor_dir="$data_home/icons/hicolor"
+if [ -f "$hicolor_dir/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "$hicolor_dir" >/dev/null 2>&1 || true
+else
+  touch "$hicolor_dir" 2>/dev/null || true
 fi
 
 is_gnome_wayland() {
@@ -178,14 +200,38 @@ is_gnome_wayland() {
   esac
 }
 
-if [ -n "$shortcuts_helper" ]; then
-  if [ "$gnome_shortcuts_mode" = "yes" ] || { [ "$gnome_shortcuts_mode" = "auto" ] && is_gnome_wayland; }; then
-    sh "$shortcuts_helper" --bin "$target" --toggle "$toggle_binding" --cancel "$cancel_binding"
+has_readable_evdev() {
+  for dev in /dev/input/event*; do
+    if [ -r "$dev" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [ -f "$helper_dir/setup-gnome-shortcuts.sh" ]; then
+  if [ "$gnome_shortcuts_mode" = "yes" ] || { [ "$gnome_shortcuts_mode" = "auto" ] && is_gnome_wayland && ! has_readable_evdev; }; then
+    set -- "$helper_dir/setup-gnome-shortcuts.sh" --bin "$target"
+    if [ -n "$toggle_binding" ]; then
+      set -- "$@" --toggle "$toggle_binding"
+    fi
+    if [ -n "$cancel_binding" ]; then
+      set -- "$@" --cancel "$cancel_binding"
+    fi
+    if [ "$gnome_shortcuts_mode" = "auto" ]; then
+      sh "$@" || printf 'Note: could not configure GNOME shortcuts automatically; run %s later.\n' "$helper_dir/setup-gnome-shortcuts.sh" >&2
+    else
+      sh "$@"
+    fi
   fi
 fi
 
-printf 'Endu installed in %s\n' "$target"
+printf 'Installed %s (%s)\n' "$target" "$version_out"
 printf 'Application entry: %s\n' "$app_dir/endu.desktop"
+printf 'Uninstaller:       %s\n' "$helper_dir/uninstall-linux.sh"
+if command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -x endu >/dev/null 2>&1; then
+  printf 'Note: Endu is currently running; restart it to use the updated version.\n'
+fi
 case ":$PATH:" in
   *":$bin_dir:"*) ;;
   *) printf 'Note: add %s to your PATH to run `endu` from a terminal.\n' "$bin_dir" ;;

@@ -157,6 +157,10 @@ impl Clipboard {
 }
 
 /// Command-V, posted to `pid` only.
+pub fn can_inject() -> bool {
+    true
+}
+
 pub fn post_paste(pid: i32) -> Result<()> {
     keyboard::post_command_to_pid('v', pid)
 }

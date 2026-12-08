@@ -3,6 +3,11 @@
 # Run on Linux from the repository root.
 set -eu
 
+if [ "$(uname -s)" != "Linux" ]; then
+  echo "scripts/package-linux.sh must be run on Linux (detected $(uname -s))" >&2
+  exit 1
+fi
+
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 

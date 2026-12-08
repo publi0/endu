@@ -169,7 +169,17 @@ fn main() -> Result<()> {
             device,
             preview_dictation,
         } => {
-            let _instance = instance::acquire("listener")?;
+            let _instance = match instance::acquire("listener") {
+                Ok(guard) => guard,
+                Err(error) => {
+                    #[cfg(target_os = "linux")]
+                    if !preview_dictation && platform::control_socket::send_command("show").is_ok()
+                    {
+                        return Ok(());
+                    }
+                    return Err(error);
+                }
+            };
             let launch = if preview_dictation {
                 desktop::Launch::DictationHudPreview(hud_settings::HudPreferences::default())
             } else {

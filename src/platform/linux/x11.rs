@@ -39,7 +39,8 @@ const FALLBACK_KEYCODE_V: u8 = 55;
 const FALLBACK_KEYCODE_RETURN: u8 = 36;
 /// Cap clipboard reads at 2 MiB (512 Ki 32-bit words).
 const MAX_CLIPBOARD_WORDS: u32 = 512 * 1024;
-/// XInput2 `XIAllMasterDevices`.
+/// XInput2 `XIAllDevices` and `XIAllMasterDevices`.
+const XI_ALL_DEVICES: u16 = 0;
 const XI_ALL_MASTER_DEVICES: u16 = 1;
 
 pub fn has_display() -> bool {
@@ -336,9 +337,15 @@ fn run_clipboard_loop(
     let x11_fd = conn.stream().as_raw_fd();
     let wake_raw = wake_fd.as_raw_fd();
 
-    loop {
-        while let Ok(Some(event)) = conn.poll_for_event() {
-            handle_selection_event(&conn, window, &atoms, &mut owned_text, event);
+    'outer: loop {
+        loop {
+            match conn.poll_for_event() {
+                Ok(Some(event)) => {
+                    handle_selection_event(&conn, window, &atoms, &mut owned_text, event)
+                }
+                Ok(None) => break,
+                Err(_) => break 'outer,
+            }
         }
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -374,6 +381,18 @@ fn run_clipboard_loop(
                         && conn.flush().is_ok();
                     let _ = reply.send(ok);
                 }
+            }
+        }
+        // Drain any X11 events buffered in userspace while commands waited for
+        // replies (e.g. Mutter's immediate TARGETS request after SetSelectionOwner)
+        // before blocking in `poll(2)`.
+        loop {
+            match conn.poll_for_event() {
+                Ok(Some(event)) => {
+                    handle_selection_event(&conn, window, &atoms, &mut owned_text, event)
+                }
+                Ok(None) => break,
+                Err(_) => break 'outer,
             }
         }
 
@@ -500,6 +519,17 @@ fn read_selection_text(
     atoms: &ClipboardAtoms,
     owned_text: &mut Option<String>,
 ) -> Option<String> {
+    // Distinguish a genuinely empty clipboard (owner == NONE) from a non-text
+    // or unreadable owner so `restore()` never wipes images or files.
+    let owner = conn
+        .get_selection_owner(atoms.clipboard)
+        .ok()?
+        .reply()
+        .ok()?
+        .owner;
+    if owner == NONE {
+        return Some(String::new());
+    }
     for target in [atoms.utf8_string, atoms.string] {
         let _ = conn.delete_property(window, atoms.property);
         if conn
@@ -538,8 +568,11 @@ fn read_selection_text(
                             .ok()?
                             .reply()
                             .ok()?;
+                        if prop.bytes_after > 0 {
+                            return None;
+                        }
                         if prop.type_ == atoms.incr {
-                            return read_incr_property(conn, window, atoms, deadline);
+                            return read_incr_property(conn, window, atoms, owned_text, deadline);
                         }
                         return String::from_utf8(prop.value).ok();
                     }
@@ -575,6 +608,7 @@ fn read_incr_property(
     conn: &RustConnection,
     window: Window,
     atoms: &ClipboardAtoms,
+    owned_text: &mut Option<String>,
     deadline: Instant,
 ) -> Option<String> {
     let mut data = Vec::new();
@@ -582,30 +616,36 @@ fn read_incr_property(
     let max_bytes = (MAX_CLIPBOARD_WORDS as usize) * 4;
     loop {
         while let Ok(Some(event)) = conn.poll_for_event() {
-            if let Event::PropertyNotify(prop_ev) = event
-                && prop_ev.window == window
-                && prop_ev.atom == atoms.property
-                && prop_ev.state == xproto::Property::NEW_VALUE
-            {
-                let chunk = conn
-                    .get_property(
-                        true,
-                        window,
-                        atoms.property,
-                        AtomEnum::ANY,
-                        0,
-                        MAX_CLIPBOARD_WORDS,
-                    )
-                    .ok()?
-                    .reply()
-                    .ok()?;
-                if chunk.value.is_empty() {
-                    return String::from_utf8(data).ok();
+            match event {
+                Event::PropertyNotify(prop_ev)
+                    if prop_ev.window == window
+                        && prop_ev.atom == atoms.property
+                        && prop_ev.state == xproto::Property::NEW_VALUE =>
+                {
+                    let chunk = conn
+                        .get_property(
+                            true,
+                            window,
+                            atoms.property,
+                            AtomEnum::ANY,
+                            0,
+                            MAX_CLIPBOARD_WORDS,
+                        )
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                    if chunk.bytes_after > 0 {
+                        return None;
+                    }
+                    if chunk.value.is_empty() {
+                        return String::from_utf8(data).ok();
+                    }
+                    if data.len().saturating_add(chunk.value.len()) > max_bytes {
+                        return None;
+                    }
+                    data.extend_from_slice(&chunk.value);
                 }
-                if data.len().saturating_add(chunk.value.len()) > max_bytes {
-                    return None;
-                }
-                data.extend_from_slice(&chunk.value);
+                other => handle_selection_event(conn, window, atoms, owned_text, other),
             }
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -633,6 +673,9 @@ fn read_incr_property(
 pub struct XInput2Monitor {
     conn: RustConnection,
     state: KeyState,
+    /// XInput2 device IDs belonging to XTEST virtual devices, ignored so
+    /// Endu's own synthetic Ctrl+V and Return never feed back as user input.
+    xtest_devices: Vec<u16>,
 }
 
 impl XInput2Monitor {
@@ -642,8 +685,10 @@ impl XInput2Monitor {
         }
         let (conn, screen_num) = RustConnection::connect(None).ok()?;
         let root = conn.setup().roots.get(screen_num)?.root;
-        let version = conn.xinput_xi_query_version(2, 0).ok()?.reply().ok()?;
-        if version.major_version < 2 {
+        // Request XI 2.2 (require >= 2.1) so raw events are still delivered
+        // while another client holds a keyboard grab (Alt-Tab, menus, etc.).
+        let version = conn.xinput_xi_query_version(2, 2).ok()?.reply().ok()?;
+        if version.major_version < 2 || (version.major_version == 2 && version.minor_version < 1) {
             return None;
         }
         let mask = xinput::EventMask {
@@ -652,14 +697,18 @@ impl XInput2Monitor {
                 XIEventMask::RAW_KEY_PRESS
                     | XIEventMask::RAW_KEY_RELEASE
                     | XIEventMask::RAW_BUTTON_PRESS
-                    | XIEventMask::RAW_BUTTON_RELEASE,
+                    | XIEventMask::HIERARCHY,
             ],
         };
-        conn.xinput_xi_select_events(root, &[mask]).ok()?;
-        conn.flush().ok()?;
+        conn.xinput_xi_select_events(root, &[mask])
+            .ok()?
+            .check()
+            .ok()?;
+        let xtest_devices = query_xtest_devices(&conn);
         Some(Self {
             conn,
             state: KeyState::default(),
+            xtest_devices,
         })
     }
 
@@ -683,6 +732,9 @@ impl XInput2Monitor {
         let now = CaptureInstant::now();
         match event {
             Event::XinputRawKeyPress(ev) => {
+                if self.xtest_devices.contains(&ev.sourceid) {
+                    return;
+                }
                 if let Some(code) = x11_keycode_to_evdev(ev.detail)
                     && let Some(TranslatedEvent::Input {
                         event: input,
@@ -694,6 +746,9 @@ impl XInput2Monitor {
                 }
             }
             Event::XinputRawKeyRelease(ev) => {
+                if self.xtest_devices.contains(&ev.sourceid) {
+                    return;
+                }
                 if let Some(code) = x11_keycode_to_evdev(ev.detail)
                     && let Some(TranslatedEvent::Input {
                         event: input,
@@ -704,18 +759,49 @@ impl XInput2Monitor {
                     let _ = hook.observe(input, now, repeat);
                 }
             }
-            Event::XinputRawButtonPress(ev) => match ev.detail {
-                4..=7 => {
-                    let _ = hook.activity.mark_interaction(InputEvent::MouseDown);
+            Event::XinputRawButtonPress(ev) => {
+                if self.xtest_devices.contains(&ev.sourceid) {
+                    return;
                 }
-                1 | 2 | 3 | 8 | 9 => {
-                    let _ = hook.observe(InputEvent::MouseDown, now, false);
+                match ev.detail {
+                    4..=7 => {
+                        let _ = hook.activity.mark_interaction(InputEvent::MouseDown);
+                    }
+                    1 | 2 | 3 | 8 | 9 => {
+                        let _ = hook.observe(InputEvent::MouseDown, now, false);
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
+            Event::XinputHierarchy(_) => {
+                self.xtest_devices = query_xtest_devices(&self.conn);
+                if !self.state.modifiers.is_empty() || !self.state.keys.is_empty() {
+                    self.state.clear();
+                    super::input_state::clear();
+                    hook.interrupted();
+                }
+            }
             _ => {}
         }
     }
+}
+
+fn query_xtest_devices(conn: &RustConnection) -> Vec<u16> {
+    let Ok(cookie) = conn.xinput_xi_query_device(XI_ALL_DEVICES) else {
+        return Vec::new();
+    };
+    let Ok(reply) = cookie.reply() else {
+        return Vec::new();
+    };
+    reply
+        .infos
+        .into_iter()
+        .filter(|info| {
+            std::str::from_utf8(&info.name)
+                .is_ok_and(|name| name.to_ascii_lowercase().contains("xtest"))
+        })
+        .map(|info| info.deviceid)
+        .collect()
 }
 
 fn x11_keycode_to_evdev(detail: u32) -> Option<u16> {

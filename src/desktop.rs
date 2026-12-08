@@ -182,6 +182,17 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
     }
     let (control_sender, control_receiver) = crate::listener::control_channel(8);
     let shutdown_wake = control_sender.clone();
+    // Bind the Linux control socket before spawning the listener so rootless
+    // Wayland input monitoring always sees `server_available() == true` and
+    // second-launch `show` requests work from startup.
+    #[cfg(target_os = "linux")]
+    let linux_show_rx = if preview.is_none() && !hud_preview {
+        let (show_tx, show_rx) = mpsc::sync_channel::<()>(4);
+        crate::platform::control_socket::start_server(show_tx);
+        Some(show_rx)
+    } else {
+        None
+    };
     let (listener_start, listener_worker) = match listener {
         Some(listener) => {
             let events = crate::events::EventLog::create(&listener.event_path)?;
@@ -293,6 +304,39 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                 ));
         if open_on_launch && let Err(error) = ui.open(cx) {
             tracing::error!(%error, "could not open Endu");
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(show_rx) = linux_show_rx {
+            let show_window = ui.app_window.clone();
+            let show_listener = ui.listener_start.clone();
+            let show_history = ui.history.clone();
+            cx.spawn(async move |cx| {
+                let mut rx = show_rx;
+                loop {
+                    let (received, next_rx) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let ok = rx.recv().is_ok();
+                            (ok, rx)
+                        })
+                        .await;
+                    rx = next_rx;
+                    if !received {
+                        break;
+                    }
+                    let window = show_window.clone();
+                    let start = show_listener.clone();
+                    let hist = show_history.clone();
+                    let _ = cx.update(|cx| {
+                        if let Err(error) =
+                            crate::app_window::open_or_focus(&window, start, hist, cx)
+                        {
+                            tracing::error!(%error, "could not reopen Endu window");
+                        }
+                    });
+                }
+            })
+            .detach();
         }
         cx.on_app_quit(move |_| {
             shutdown.store(true, Ordering::Relaxed);

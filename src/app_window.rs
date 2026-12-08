@@ -270,6 +270,7 @@ fn open_new(
             }),
             is_resizable: false,
             is_minimizable: true,
+            app_id: Some("endu".into()),
             tabbing_identifier: preview_mode.then(|| "hex-preview".into()),
             ..Default::default()
         },

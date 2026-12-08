@@ -128,6 +128,46 @@ versões, então as permissões concedidas continuam valendo nas atualizações.
 instalação não adiciona certificados confiáveis, não altera o TCC e não concede
 permissões por conta própria.
 
+### Linux (RHEL 9 / Rocky 9 / Ubuntu / Fedora — sem acesso root)
+
+Baixe o pacote `Endu-<versão>-linux-x64.tar.gz` na página de
+[Releases](https://github.com/publi0/endu/releases/latest) (compilado em EL9 com
+baseline `glibc 2.34`) e instale em espaço de usuário — **sem `sudo`** e sem
+precisar instalar `xclip`, `wl-clipboard` ou `xdotool`:
+
+```sh
+mkdir -p /tmp/endu-setup && cd /tmp/endu-setup
+tar -xzf ~/Downloads/Endu-<versão>-linux-x64.tar.gz
+./install-linux.sh --autostart
+```
+
+O instalador coloca o binário em `~/.local/bin/endu`, instala o ícone e o
+lançador no menu de aplicativos (`~/.local/share/applications/endu.desktop`),
+habilita o início com a sessão (`--autostart`) e, no **GNOME Wayland sem root**,
+registra automaticamente os atalhos personalizados:
+
+- **`Super + Alt + Espaço`** → inicia/encerra o ditado (`endu toggle`)
+- **`Super + Alt + Esc`** → cancela o ditado (`endu cancel`)
+
+Para trocar os atalhos depois ou desinstalar:
+
+```sh
+~/.local/share/endu/setup-gnome-shortcuts.sh --toggle "<Super>d"
+~/.local/share/endu/uninstall-linux.sh
+```
+
+> **Dica em máquinas corporativas RHEL 9.9 sem root:**
+> - **GNOME on Xorg**: atalho global (tocar ou segurar), clipboard e colar
+>   automático (`Ctrl+V`) funcionam 100% nativamente sem root.
+> - **GNOME Wayland**: use o atalho `Super + Alt + Espaço` para gravar; como o
+>   Mutter bloqueia injeção de teclas sem `/dev/uinput`, o Endu copia a
+>   transcrição automaticamente para a área de transferência e avisa quando
+>   estiver pronta para `Ctrl+V`.
+> - Para reabrir os **Ajustes** após fechar a janela, basta clicar no **Endu**
+>   novamente no menu de aplicativos.
+>
+> Mais detalhes em [docs/linux.md](docs/linux.md).
+
 ## Primeiro uso
 
 1. Abra o **Endu** e conceda **Microfone**, **Monitoramento de Entrada** e

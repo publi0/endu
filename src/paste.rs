@@ -145,7 +145,7 @@ impl Paster {
         options: PasteOptions,
         commit: impl Fn() -> bool,
     ) -> Result<PasteOutcome> {
-        let enabled = crate::app_settings::copy_on_paste_failure();
+        let enabled = crate::app_settings::copy_on_paste_failure() || !paste::can_inject();
         let outcome = self.paste_attempt(text, target, options, &commit);
         fallback_after_attempt(outcome, enabled, &commit, || self.copy_fallback(text))
     }

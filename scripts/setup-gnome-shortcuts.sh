@@ -3,7 +3,7 @@
 #   - Endu: Toggle Dictation -> `endu toggle`  (default: <Super><Alt>space)
 #   - Endu: Cancel Dictation -> `endu cancel`  (default: <Super><Alt>Escape)
 #
-# Preserves all existing GNOME custom keybindings and is safe to re-run.
+# Preserves all existing GNOME custom keybindings and customized bindings on upgrade.
 #
 # Usage:
 #   scripts/setup-gnome-shortcuts.sh [--bin /path/to/endu] \
@@ -14,6 +14,8 @@ set -eu
 bin_path="${XDG_BIN_HOME:-$HOME/.local/bin}/endu"
 toggle_binding="<Super><Alt>space"
 cancel_binding="<Super><Alt>Escape"
+toggle_explicit=0
+cancel_explicit=0
 remove_mode=0
 
 while [ "$#" -gt 0 ]; do
@@ -25,16 +27,18 @@ while [ "$#" -gt 0 ]; do
     --toggle)
       shift
       toggle_binding="${1:?missing argument for --toggle}"
+      toggle_explicit=1
       ;;
     --cancel)
       shift
       cancel_binding="${1:?missing argument for --cancel}"
+      cancel_explicit=1
       ;;
     --remove)
       remove_mode=1
       ;;
     -h|--help)
-      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -61,10 +65,11 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx "$media_schema"; then
   exit 0
 fi
 
-current=$(gsettings get "$media_schema" custom-keybindings 2>/dev/null || printf '@as []')
+if ! current=$(gsettings get "$media_schema" custom-keybindings 2>/dev/null); then
+  printf 'Could not read existing GNOME custom-keybindings; refusing to overwrite.\n' >&2
+  exit 1
+fi
 
-# Update the GVariant string list cleanly with Python 3 (pre-installed on RHEL 9)
-# or a POSIX awk fallback so existing user shortcuts are never lost.
 update_list() {
   mode="$1"
   if command -v python3 >/dev/null 2>&1; then
@@ -76,10 +81,14 @@ raw = raw.strip()
 if raw.startswith("@as "):
     raw = raw[4:].strip()
 try:
-    items = list(ast.literal_eval(raw))
-except Exception:
-    items = []
-items = [str(item) for item in items if isinstance(item, str)]
+    parsed = ast.literal_eval(raw)
+except Exception as exc:
+    sys.stderr.write(f"Could not parse custom-keybindings GVariant ({exc}); refusing to overwrite.\n")
+    sys.exit(1)
+if not isinstance(parsed, (list, tuple)) or not all(isinstance(item, str) for item in parsed):
+    sys.stderr.write("Unexpected custom-keybindings format; refusing to overwrite.\n")
+    sys.exit(1)
+items = list(parsed)
 if mode == "remove":
     items = [item for item in items if item not in (toggle_p, cancel_p)]
 else:
@@ -121,13 +130,26 @@ if [ "$remove_mode" -eq 1 ]; then
   exit 0
 fi
 
+existing_toggle=$(gsettings get "${key_schema}:${toggle_path}" binding 2>/dev/null | sed "s/^'//; s/'$//" || true)
+existing_cancel=$(gsettings get "${key_schema}:${cancel_path}" binding 2>/dev/null | sed "s/^'//; s/'$//" || true)
+
+escaped_bin=$(printf '%s' "$bin_path" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
+
 gsettings set "${key_schema}:${toggle_path}" name "Endu: Toggle Dictation"
-gsettings set "${key_schema}:${toggle_path}" command "\"$bin_path\" toggle"
-gsettings set "${key_schema}:${toggle_path}" binding "$toggle_binding"
+gsettings set "${key_schema}:${toggle_path}" command "'\"${escaped_bin}\" toggle'"
+if [ "$toggle_explicit" -eq 1 ] || [ -z "$existing_toggle" ]; then
+  gsettings set "${key_schema}:${toggle_path}" binding "$toggle_binding"
+else
+  toggle_binding="$existing_toggle"
+fi
 
 gsettings set "${key_schema}:${cancel_path}" name "Endu: Cancel Dictation"
-gsettings set "${key_schema}:${cancel_path}" command "\"$bin_path\" cancel"
-gsettings set "${key_schema}:${cancel_path}" binding "$cancel_binding"
+gsettings set "${key_schema}:${cancel_path}" command "'\"${escaped_bin}\" cancel'"
+if [ "$cancel_explicit" -eq 1 ] || [ -z "$existing_cancel" ]; then
+  gsettings set "${key_schema}:${cancel_path}" binding "$cancel_binding"
+else
+  cancel_binding="$existing_cancel"
+fi
 
 new_list=$(update_list add)
 gsettings set "$media_schema" custom-keybindings "$new_list"

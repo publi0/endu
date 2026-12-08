@@ -135,8 +135,9 @@ impl Clipboard {
     }
 
     pub fn capture(&self) -> Result<ClipboardSnapshot> {
-        let text = read_clipboard_text().or_else(|| Some(String::new()));
-        Ok(ClipboardSnapshot { text })
+        Ok(ClipboardSnapshot {
+            text: read_clipboard_text(),
+        })
     }
 
     pub fn write_text(&self, text: &str) -> Result<()> {
@@ -180,16 +181,38 @@ fn read_command(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn verify_foreground(pid: i32) -> Result<()> {
-    if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
-        return Ok(());
-    }
     match super::foreground::Application::capture() {
         Ok(app) if app.pid() == pid => Ok(()),
-        // Known X11/XWayland/Hyprland/Sway target switched to another window
-        // (including an unidentified native Wayland window): defer.
+        // Any change — including unidentified Wayland -> XWayland or vice
+        // versa — defers insertion instead of pasting into the wrong window.
         Ok(_) => bail!("the active window changed before posting output"),
         Err(_) => bail!("could not verify the active window before posting output"),
     }
+}
+
+/// Whether this Linux session can inject synthetic `Ctrl+V` keystrokes.
+/// Returns `false` on zero-root GNOME Wayland without `/dev/uinput`, `wtype`,
+/// or `ydotool`, so the pipeline leaves the transcript on the clipboard with a
+/// ready-to-paste notice instead of erasing it after a failed paste.
+pub fn can_inject() -> bool {
+    if !is_wayland() {
+        return true;
+    }
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/uinput")
+        .is_ok()
+    {
+        return true;
+    }
+    command_in_path("wtype") || command_in_path("ydotool")
+}
+
+fn command_in_path(name: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| dir.join(name).is_file())
 }
 
 /// Waits for Shift, Alt, Super (and Ctrl unless `control_ok`) to be released,

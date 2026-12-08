@@ -277,6 +277,10 @@ pub mod paste {
         }
     }
 
+    pub fn can_inject() -> bool {
+        true
+    }
+
     pub fn post_paste(_pid: i32) -> Result<()> {
         bail!("pasting is not available on this platform yet")
     }

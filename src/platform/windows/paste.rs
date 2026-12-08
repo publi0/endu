@@ -439,6 +439,10 @@ fn send(inputs: &[INPUT]) -> Result<()> {
 }
 
 /// Ctrl+V into the foreground process, which must still be `pid`.
+pub fn can_inject() -> bool {
+    true
+}
+
 pub fn post_paste(pid: i32) -> Result<()> {
     ready_to_post(pid, true)?;
     let v = keyboard::virtual_key_for('v').unwrap_or(u16::from(b'V'));

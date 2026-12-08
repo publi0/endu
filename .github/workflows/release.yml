@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       needed: ${{ steps.decide.outputs.needed }}
+      version: ${{ steps.plan.outputs.version }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -104,3 +105,110 @@ jobs:
       - name: Publish and update Homebrew
         if: steps.plan.outputs.skip != 'true'
         run: python3 scripts/release.py publish
+
+  release-linux:
+    needs: [plan, release]
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: rockylinux:9
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Install git for checkout in rockylinux:9
+        run: dnf install -y git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+      - name: Check whether Linux release asset already exists
+        id: check
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+
+          repo = os.environ["GH_REPO"]
+          version = os.environ["VERSION"]
+          token = os.environ["GH_TOKEN"]
+          asset_name = f"Endu-{version}-linux-x64.tar.gz"
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+          }
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases/tags/v{version}",
+              headers=headers,
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  release = json.loads(resp.read().decode())
+          except urllib.error.HTTPError as exc:
+              raise SystemExit(f"Release v{version} not found: HTTP {exc.code}")
+
+          matching = [a for a in release.get("assets", []) if a.get("name") == asset_name]
+          complete = any(a.get("state") == "uploaded" and a.get("size", 0) > 0 for a in matching)
+          if not complete:
+              for incomplete in matching:
+                  del_req = urllib.request.Request(
+                      f"https://api.github.com/repos/{repo}/releases/assets/{incomplete['id']}",
+                      method="DELETE",
+                      headers=headers,
+                  )
+                  with urllib.request.urlopen(del_req, timeout=30):
+                      pass
+          upload_url = release["upload_url"].split("{", 1)[0]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"build={'false' if complete else 'true'}\n")
+              out.write(f"upload_url={upload_url}\n")
+          print(f"{asset_name} already published: {complete}")
+          PY
+      - name: Install EL9 build dependencies and Rust
+        if: steps.check.outputs.build == 'true'
+        run: |
+          dnf install -y dnf-plugins-core
+          dnf config-manager --set-enabled crb
+          dnf install -y --allowerasing \
+            gcc gcc-c++ pkgconf-pkg-config alsa-lib-devel \
+            libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
+            fontconfig-devel wayland-devel vulkan-loader-devel \
+            binutils tar gzip curl
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build and package EL9 Linux tarball
+        if: steps.check.outputs.build == 'true'
+        run: scripts/package-linux.sh
+      - name: Upload Linux release asset
+        if: steps.check.outputs.build == 'true'
+        env:
+          UPLOAD_URL: ${{ steps.check.outputs.upload_url }}
+        run: |
+          python3 - <<'PY'
+          import os, urllib.parse, urllib.request
+
+          version = os.environ["VERSION"]
+          token = os.environ["GH_TOKEN"]
+          asset_name = f"Endu-{version}-linux-x64.tar.gz"
+          asset_path = os.path.join("target", "app", asset_name)
+          with open(asset_path, "rb") as fh:
+              data = fh.read()
+          url = f"{os.environ['UPLOAD_URL']}?name={urllib.parse.quote(asset_name)}"
+          req = urllib.request.Request(
+              url,
+              data=data,
+              method="POST",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/gzip",
+                  "Content-Length": str(len(data)),
+              },
+          )
+          with urllib.request.urlopen(req, timeout=300) as resp:
+              if resp.status != 201:
+                  raise SystemExit(f"Unexpected upload status: {resp.status}")
+          print(f"Uploaded {asset_name} ({len(data)} bytes)")
+          PY

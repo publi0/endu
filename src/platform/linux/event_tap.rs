@@ -171,6 +171,7 @@ impl Drop for InputMonitor {
 struct InputDevice {
     path: PathBuf,
     file: File,
+    is_keyboard: bool,
     monotonic_clock: bool,
     dropping_until_sync: bool,
 }
@@ -255,6 +256,7 @@ fn open_evdev_device(path: &Path) -> Option<InputDevice> {
     Some(InputDevice {
         path: path.to_path_buf(),
         file,
+        is_keyboard,
         monotonic_clock,
         dropping_until_sync: false,
     })
@@ -312,30 +314,59 @@ fn event_instant(event: &RawInputEvent, monotonic_clock: bool) -> CaptureInstant
     CaptureInstant::now()
 }
 
+fn open_trigger_wake() -> Option<(OwnedFd, OwnedFd)> {
+    // SAFETY: Creates a non-blocking, close-on-exec eventfd for control triggers.
+    let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if raw < 0 {
+        return None;
+    }
+    // SAFETY: `raw` is a fresh valid file descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let clone = fd.try_clone().ok()?;
+    Some((fd, clone))
+}
+
+fn drain_eventfd(fd: RawFd) {
+    let mut counter: u64 = 0;
+    // SAFETY: Reads an 8-byte counter from a valid non-blocking eventfd.
+    unsafe {
+        let _ = libc::read(fd, (&raw mut counter).cast(), size_of::<u64>());
+    }
+}
+
 fn run_evdev_loop(hook: InputHook, wake_fd: OwnedFd, ready: SyncSender<Result<usize>>) {
-    let control_socket = super::control_socket::ControlSocket::bind();
+    let trigger = open_trigger_wake().map(|(read_fd, write_fd)| {
+        let rx = super::control_socket::register_trigger(write_fd);
+        (read_fd, rx)
+    });
     let mut devices = scan_input_devices(&[]);
-    if devices.is_empty() {
+    let has_keyboard = devices.iter().any(|device| device.is_keyboard);
+    if !has_keyboard {
         // Zero-root fallback #1: XInput2 raw events on Xorg (full tap/hold/pre-roll).
         if !super::util::is_wayland()
             && let Some(xinput) = super::x11::XInput2Monitor::open()
         {
             tracing::info!("Linux input monitor using rootless X11 XInput2");
             let _ = ready.send(Ok(1));
-            run_xinput2_loop(hook, wake_fd, xinput, control_socket);
+            run_xinput2_loop(hook, wake_fd, xinput, trigger);
+            super::control_socket::clear_trigger();
             return;
         }
         // Zero-root fallback #2: Wayland control socket (`endu toggle` / `endu cancel`
         // bound to a GNOME Custom Shortcut).
-        if let Some(socket) = control_socket {
+        if let Some((trigger_fd, trigger_rx)) = trigger
+            && super::control_socket::server_available()
+        {
             tracing::info!(
                 socket = %super::control_socket::socket_path().display(),
                 "Linux input monitor using rootless Wayland control socket (`endu toggle`)"
             );
             let _ = ready.send(Ok(0));
-            run_control_socket_loop(hook, wake_fd, socket);
+            run_control_trigger_loop(hook, wake_fd, trigger_fd, trigger_rx);
+            super::control_socket::clear_trigger();
             return;
         }
+        super::control_socket::clear_trigger();
         let _ = ready.send(Err(eyre!(
             "no readable keyboard devices in /dev/input/event* and neither X11 XInput2 nor the control socket is available"
         )));
@@ -358,10 +389,10 @@ fn run_evdev_loop(hook: InputHook, wake_fd: OwnedFd, ready: SyncSender<Result<us
             events: libc::POLLIN,
             revents: 0,
         });
-        let socket_slot = control_socket.as_ref().map(|sock| {
+        let trigger_slot = trigger.as_ref().map(|(fd, _)| {
             let index = poll_fds.len();
             poll_fds.push(libc::pollfd {
-                fd: sock.raw_fd(),
+                fd: fd.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             });
@@ -398,11 +429,14 @@ fn run_evdev_loop(hook: InputHook, wake_fd: OwnedFd, ready: SyncSender<Result<us
         if poll_fds[0].revents & libc::POLLIN != 0 {
             break;
         }
-        if let Some(slot) = socket_slot
+        if let Some(slot) = trigger_slot
             && poll_fds[slot].revents & libc::POLLIN != 0
-            && let Some(sock) = &control_socket
+            && let Some((fd, rx)) = &trigger
         {
-            sock.drain(&hook);
+            drain_eventfd(fd.as_raw_fd());
+            while let Ok(cmd) = rx.try_recv() {
+                super::control_socket::dispatch_trigger(&hook, cmd);
+            }
         }
 
         let mut rescan = false;
@@ -503,6 +537,7 @@ fn run_evdev_loop(hook: InputHook, wake_fd: OwnedFd, ready: SyncSender<Result<us
 
     state.clear();
     super::input_state::clear();
+    super::control_socket::clear_trigger();
 }
 
 fn drain_fd(fd: RawFd) {
@@ -520,7 +555,7 @@ fn run_xinput2_loop(
     hook: InputHook,
     wake_fd: OwnedFd,
     mut xinput: super::x11::XInput2Monitor,
-    control_socket: Option<super::control_socket::ControlSocket>,
+    trigger: Option<(OwnedFd, Receiver<super::control_socket::ControlTrigger>)>,
 ) {
     let mut poll_fds: Vec<libc::pollfd> = Vec::with_capacity(3);
     loop {
@@ -538,10 +573,10 @@ fn run_xinput2_loop(
             events: libc::POLLIN,
             revents: 0,
         });
-        let socket_slot = control_socket.as_ref().map(|sock| {
+        let trigger_slot = trigger.as_ref().map(|(fd, _)| {
             let index = poll_fds.len();
             poll_fds.push(libc::pollfd {
-                fd: sock.raw_fd(),
+                fd: fd.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             });
@@ -556,6 +591,7 @@ fn run_xinput2_loop(
                 continue;
             }
             tracing::warn!(%err, "Linux XInput2 poll failed");
+            hook.interrupted();
             break;
         }
         if poll_fds[0].revents & libc::POLLIN != 0 {
@@ -563,25 +599,31 @@ fn run_xinput2_loop(
         }
         if poll_fds[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             tracing::warn!("Linux XInput2 connection closed");
+            hook.interrupted();
             break;
         }
         if poll_fds[1].revents & libc::POLLIN != 0 && !xinput.drain(&hook) {
+            hook.interrupted();
             break;
         }
-        if let Some(slot) = socket_slot
+        if let Some(slot) = trigger_slot
             && poll_fds[slot].revents & libc::POLLIN != 0
-            && let Some(sock) = &control_socket
+            && let Some((fd, rx)) = &trigger
         {
-            sock.drain(&hook);
+            drain_eventfd(fd.as_raw_fd());
+            while let Ok(cmd) = rx.try_recv() {
+                super::control_socket::dispatch_trigger(&hook, cmd);
+            }
         }
     }
     super::input_state::clear();
 }
 
-fn run_control_socket_loop(
+fn run_control_trigger_loop(
     hook: InputHook,
     wake_fd: OwnedFd,
-    socket: super::control_socket::ControlSocket,
+    trigger_fd: OwnedFd,
+    trigger_rx: Receiver<super::control_socket::ControlTrigger>,
 ) {
     let mut poll_fds = [
         libc::pollfd {
@@ -590,7 +632,7 @@ fn run_control_socket_loop(
             revents: 0,
         },
         libc::pollfd {
-            fd: socket.raw_fd(),
+            fd: trigger_fd.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         },
@@ -614,7 +656,10 @@ fn run_control_socket_loop(
             break;
         }
         if poll_fds[1].revents & libc::POLLIN != 0 {
-            socket.drain(&hook);
+            drain_eventfd(trigger_fd.as_raw_fd());
+            while let Ok(cmd) = trigger_rx.try_recv() {
+                super::control_socket::dispatch_trigger(&hook, cmd);
+            }
         }
     }
 }
