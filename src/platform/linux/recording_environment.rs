@@ -4,7 +4,10 @@
 
 use std::process::{Child, Command, Stdio};
 
-use super::parsers::{parse_pactl_mute, parse_pactl_volume, parse_wpctl_volume};
+use super::parsers::{
+    parse_pactl_mute, parse_pactl_volume, parse_wpctl_sink_id, parse_wpctl_volume,
+};
+use super::util::{IPC_TIMEOUT, run_output, run_success};
 use crate::volume_fade::{VolumeDevice, VolumeState};
 
 /// Keeps the session out of idle sleep while held, using `systemd-inhibit`.
@@ -40,27 +43,36 @@ impl Drop for PreventSleep {
 
 #[derive(Clone, Debug)]
 enum VolumeBackend {
-    Wpctl,
+    Wpctl { sink_id: String },
     Pactl { sink: String },
 }
 
-/// The default output sink remembered at recording start.
+/// The default output sink remembered by ID at recording start so mid-clip
+/// output switches still restore the original device's volume.
 pub struct OutputVolume {
     backend: VolumeBackend,
 }
 
 fn default_pactl_sink() -> Option<String> {
-    let output = Command::new("pactl")
-        .arg("get-default-sink")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let output = run_output("pactl", &["get-default-sink"], None, IPC_TIMEOUT)?;
     if !output.status.success() {
         return None;
     }
     let sink = String::from_utf8(output.stdout).ok()?.trim().to_owned();
     (!sink.is_empty()).then_some(sink)
+}
+
+fn default_wpctl_sink_id() -> Option<String> {
+    let output = run_output(
+        "wpctl",
+        &["inspect", "@DEFAULT_AUDIO_SINK@"],
+        None,
+        IPC_TIMEOUT,
+    )?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_wpctl_sink_id(&String::from_utf8_lossy(&output.stdout))
 }
 
 impl OutputVolume {
@@ -70,15 +82,9 @@ impl OutputVolume {
                 backend: VolumeBackend::Pactl { sink },
             });
         }
-        let wpctl_ok = Command::new("wpctl")
-            .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .is_some_and(|out| out.status.success());
-        wpctl_ok.then_some(Self {
-            backend: VolumeBackend::Wpctl,
+        let sink_id = default_wpctl_sink_id()?;
+        Some(Self {
+            backend: VolumeBackend::Wpctl { sink_id },
         })
     }
 }
@@ -86,20 +92,17 @@ impl OutputVolume {
 impl VolumeDevice for OutputVolume {
     fn is_current_output(&mut self) -> bool {
         match &self.backend {
-            VolumeBackend::Wpctl => true,
+            VolumeBackend::Wpctl { sink_id } => {
+                default_wpctl_sink_id().as_deref() == Some(sink_id.as_str())
+            }
             VolumeBackend::Pactl { sink } => default_pactl_sink().as_deref() == Some(sink.as_str()),
         }
     }
 
     fn read(&mut self) -> Option<VolumeState> {
         match &self.backend {
-            VolumeBackend::Wpctl => {
-                let out = Command::new("wpctl")
-                    .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output()
-                    .ok()?;
+            VolumeBackend::Wpctl { sink_id } => {
+                let out = run_output("wpctl", &["get-volume", sink_id], None, IPC_TIMEOUT)?;
                 if !out.status.success() {
                     return None;
                 }
@@ -110,22 +113,12 @@ impl VolumeDevice for OutputVolume {
                 })
             }
             VolumeBackend::Pactl { sink } => {
-                let vol_out = Command::new("pactl")
-                    .args(["get-sink-volume", sink])
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output()
-                    .ok()?;
+                let vol_out = run_output("pactl", &["get-sink-volume", sink], None, IPC_TIMEOUT)?;
                 if !vol_out.status.success() {
                     return None;
                 }
                 let volume = parse_pactl_volume(&String::from_utf8_lossy(&vol_out.stdout))?;
-                let muted = Command::new("pactl")
-                    .args(["get-sink-mute", sink])
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output()
-                    .ok()
+                let muted = run_output("pactl", &["get-sink-mute", sink], None, IPC_TIMEOUT)
                     .filter(|out| out.status.success())
                     .and_then(|out| parse_pactl_mute(&String::from_utf8_lossy(&out.stdout)));
                 Some(VolumeState {
@@ -139,26 +132,20 @@ impl VolumeDevice for OutputVolume {
     fn write(&mut self, volume: f32) -> bool {
         let clamped = volume.clamp(0.0, 1.0);
         match &self.backend {
-            VolumeBackend::Wpctl => Command::new("wpctl")
-                .args([
-                    "set-volume",
-                    "@DEFAULT_AUDIO_SINK@",
-                    &format!("{clamped:.3}"),
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success()),
+            VolumeBackend::Wpctl { sink_id } => run_success(
+                "wpctl",
+                &["set-volume", sink_id, &format!("{clamped:.3}")],
+                None,
+                IPC_TIMEOUT,
+            ),
             VolumeBackend::Pactl { sink } => {
                 let percent = (clamped * 100.0).round() as u32;
-                Command::new("pactl")
-                    .args(["set-sink-volume", sink, &format!("{percent}%")])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
+                run_success(
+                    "pactl",
+                    &["set-sink-volume", sink, &format!("{percent}%")],
+                    None,
+                    IPC_TIMEOUT,
+                )
             }
         }
     }
@@ -179,12 +166,7 @@ impl PausedMedia {
 }
 
 fn player_status(player: &str) -> Option<String> {
-    let out = Command::new("playerctl")
-        .args(["-p", player, "status"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let out = run_output("playerctl", &["-p", player, "status"], None, IPC_TIMEOUT)?;
     if !out.status.success() {
         return None;
     }
@@ -192,12 +174,7 @@ fn player_status(player: &str) -> Option<String> {
 }
 
 pub fn pause_media() -> PausedMedia {
-    let Ok(out) = Command::new("playerctl")
-        .arg("--list-all")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
+    let Some(out) = run_output("playerctl", &["--list-all"], None, IPC_TIMEOUT) else {
         return PausedMedia::default();
     };
     if !out.status.success() {
@@ -210,13 +187,7 @@ pub fn pause_media() -> PausedMedia {
         .filter(|p| !p.is_empty())
     {
         if player_status(player).as_deref() == Some("Playing")
-            && Command::new("playerctl")
-                .args(["-p", player, "pause"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
+            && run_success("playerctl", &["-p", player, "pause"], None, IPC_TIMEOUT)
         {
             paused.push(player.to_owned());
         }
@@ -227,12 +198,7 @@ pub fn pause_media() -> PausedMedia {
 pub fn resume_media(paused: &PausedMedia) {
     for player in &paused.0 {
         if player_status(player).as_deref() == Some("Paused") {
-            let _ = Command::new("playerctl")
-                .args(["-p", player, "play"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = run_success("playerctl", &["-p", player, "play"], None, IPC_TIMEOUT);
         }
     }
 }

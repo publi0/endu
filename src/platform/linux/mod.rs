@@ -22,5 +22,6 @@ pub mod permissions;
 pub mod recording_environment;
 pub mod text;
 pub mod update_check;
+mod util;
 
 pub use super::fallback::{dictation_hud, permission_guide, status_item};

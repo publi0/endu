@@ -36,8 +36,12 @@ struct RawInputEvent {
     value: i32,
 }
 
-/// `EVIOCGBIT(0, len)` — queries supported event types (`EV_KEY`, `EV_REL`).
+/// `EVIOCGBIT(0, 4)` — queries supported event types (`EV_KEY`, `EV_REL`).
 const EVIOCGBIT_0_4: libc::c_ulong = 0x8004_4520;
+/// `EVIOCGBIT(EV_KEY, 96)` — queries supported key/button bits (`0..768`).
+const EVIOCGBIT_KEY_96: libc::c_ulong = 0x8060_4521;
+/// `EVIOCGNAME(256)` — queries human-readable device name.
+const EVIOCGNAME_256: libc::c_ulong = 0x8100_4506;
 /// `EVIOCSCLOCKID` — switches evdev timestamps to `CLOCK_MONOTONIC`.
 const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45A0;
 
@@ -146,6 +150,12 @@ struct InputDevice {
     file: File,
 }
 
+fn bit_set(bits: &[u8], code: u16) -> bool {
+    let idx = usize::from(code);
+    bits.get(idx / 8)
+        .is_some_and(|byte| (byte & (1u8 << (idx % 8))) != 0)
+}
+
 fn open_evdev_device(path: &Path) -> Option<InputDevice> {
     let file = fs::OpenOptions::new()
         .read(true)
@@ -153,6 +163,19 @@ fn open_evdev_device(path: &Path) -> Option<InputDevice> {
         .open(path)
         .ok()?;
     let fd = file.as_raw_fd();
+    let mut name_buf = [0u8; 256];
+    // SAFETY: `EVIOCGNAME_256` writes at most 256 bytes into `name_buf`.
+    let name_len = unsafe { libc::ioctl(fd, EVIOCGNAME_256 as _, name_buf.as_mut_ptr()) };
+    if name_len > 0 {
+        let end = name_buf
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(name_len as usize);
+        let name = String::from_utf8_lossy(&name_buf[..end]);
+        if super::parsers::is_virtual_input_name(&name) {
+            return None;
+        }
+    }
     let mut ev_bits = [0u8; 4];
     // SAFETY: `EVIOCGBIT_0_4` writes at most 4 bytes into `ev_bits`.
     let rc = unsafe { libc::ioctl(fd, EVIOCGBIT_0_4 as _, ev_bits.as_mut_ptr()) };
@@ -162,6 +185,20 @@ fn open_evdev_device(path: &Path) -> Option<InputDevice> {
     let has_keys = (ev_bits[0] & (1 << key_events::EV_KEY)) != 0;
     let has_rel = (ev_bits[0] & (1 << key_events::EV_REL)) != 0;
     if !has_keys && !has_rel {
+        return None;
+    }
+    // Only open real keyboards (have KEY_A + KEY_SPACE) or pointers (BTN_LEFT),
+    // skipping power buttons, lid switches, and headset media keys.
+    let mut key_bits = [0u8; 96];
+    // SAFETY: `EVIOCGBIT_KEY_96` writes at most 96 bytes into `key_bits`.
+    let key_rc = unsafe { libc::ioctl(fd, EVIOCGBIT_KEY_96 as _, key_bits.as_mut_ptr()) };
+    if key_rc < 0 {
+        return None;
+    }
+    let is_keyboard =
+        bit_set(&key_bits, super::keymap::KEY_A) && bit_set(&key_bits, super::keymap::KEY_SPACE);
+    let is_pointer = bit_set(&key_bits, key_events::BTN_LEFT);
+    if !is_keyboard && !is_pointer {
         return None;
     }
     let clock_id = libc::CLOCK_MONOTONIC;
@@ -347,8 +384,15 @@ fn run_evdev_loop(hook: InputHook, wake_fd: OwnedFd, ready: SyncSender<Result<us
             }
         }
 
-        for idx in disconnected_indices.into_iter().rev() {
-            devices.remove(idx);
+        if !disconnected_indices.is_empty() {
+            for idx in disconnected_indices.into_iter().rev() {
+                devices.remove(idx);
+            }
+            if !state.modifiers.is_empty() || !state.keys.is_empty() {
+                state.clear();
+                super::input_state::clear();
+                hook.interrupted();
+            }
         }
         if rescan {
             let added = scan_input_devices(&devices);

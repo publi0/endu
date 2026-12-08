@@ -208,6 +208,83 @@ pub fn autostart_desktop_enabled(content: &str, executable: &str) -> bool {
     exec_matches
 }
 
+/// Parses field 22 (`starttime`) from `/proc/<pid>/stat`, safely handling
+/// process names (`comm`) containing spaces or parentheses.
+pub fn parse_proc_stat_starttime(stat: &str) -> Option<u64> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    // Field 3 (`state`) is index 0 after `)`; field 22 (`starttime`) is index 19.
+    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+/// Parses the numeric object ID from `wpctl inspect @DEFAULT_AUDIO_SINK@`,
+/// e.g. `"id 52, type PipeWire:Interface:Node"`.
+pub fn parse_wpctl_sink_id(inspect: &str) -> Option<String> {
+    let first = inspect.lines().next()?.trim();
+    let rest = first.strip_prefix("id ")?;
+    let id = rest.split([',', ' ']).next()?.trim();
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
+}
+
+/// Parses `hyprctl monitors -j` JSON output into `MonitorChoice` entries.
+pub fn parse_hyprctl_monitors(json: &str) -> Vec<MonitorChoice> {
+    let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
+        return Vec::new();
+    };
+    entries
+        .into_iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?;
+            let description = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let label = match description {
+                Some(desc) => format!("{name} — {desc}"),
+                None => name.to_owned(),
+            };
+            Some(MonitorChoice {
+                id: monitor_id_for_output(name),
+                name: label,
+            })
+        })
+        .collect()
+}
+
+/// Parses `wlr-randr` text output (non-indented lines start with output name).
+pub fn parse_wlr_randr_monitors(output: &str) -> Vec<MonitorChoice> {
+    let mut monitors = Vec::new();
+    for line in output.lines() {
+        if line.is_empty() || line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some(name) = line.split_whitespace().next() else {
+            continue;
+        };
+        let description = line
+            .split_once('"')
+            .and_then(|(_, rest)| rest.rsplit_once('"'))
+            .map(|(desc, _)| desc.trim())
+            .filter(|s| !s.is_empty());
+        let label = match description {
+            Some(desc) => format!("{name} — {desc}"),
+            None => name.to_owned(),
+        };
+        monitors.push(MonitorChoice {
+            id: monitor_id_for_output(name),
+            name: label,
+        });
+    }
+    monitors
+}
+
+/// Whether an evdev device name belongs to a virtual injection daemon
+/// (`ydotool`, `uinput`) that should be ignored to avoid feedback loops.
+pub fn is_virtual_input_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("ydotool") || lower.contains("dotool")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +378,39 @@ eDP-1 connected 1920x1080+1920+0 (normal) 309mm x 174mm";
             &format!("{desktop}Hidden=true\n"),
             "/home/user/.local/bin/endu"
         ));
+    }
+
+    #[test]
+    fn parses_proc_stat_starttime_even_with_parens_in_comm() {
+        let stat = "1234 (Web Content (1)) S 100 1234 1234 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 4 0 9876543 1000 50";
+        assert_eq!(parse_proc_stat_starttime(stat), Some(9_876_543));
+        assert_eq!(parse_proc_stat_starttime("malformed"), None);
+    }
+
+    #[test]
+    fn parses_wpctl_sink_id_and_wayland_monitors() {
+        assert_eq!(
+            parse_wpctl_sink_id("id 52, type PipeWire:Interface:Node\n  * node.name = \"alsa\""),
+            Some("52".into())
+        );
+        assert_eq!(parse_wpctl_sink_id("not an id"), None);
+
+        let hypr =
+            r#"[{"name":"DP-1","description":"Dell U2723QE"},{"name":"eDP-1","description":""}]"#;
+        let hypr_monitors = parse_hyprctl_monitors(hypr);
+        assert_eq!(hypr_monitors.len(), 2);
+        assert_eq!(hypr_monitors[0].id, monitor_id_for_output("DP-1"));
+        assert_eq!(hypr_monitors[0].name, "DP-1 — Dell U2723QE");
+        assert_eq!(hypr_monitors[1].name, "eDP-1");
+
+        let wlr =
+            "eDP-1 \"BOE 0x095F (eDP-1)\"\n  Physical size: 309x174 mm\nDP-2 \"LG UltraFine\"\n";
+        let wlr_monitors = parse_wlr_randr_monitors(wlr);
+        assert_eq!(wlr_monitors.len(), 2);
+        assert_eq!(wlr_monitors[0].name, "eDP-1 — BOE 0x095F (eDP-1)");
+        assert_eq!(wlr_monitors[1].name, "DP-2 — LG UltraFine");
+
+        assert!(is_virtual_input_name("ydotoold virtual device"));
+        assert!(!is_virtual_input_name("AT Translated Set 2 keyboard"));
     }
 }

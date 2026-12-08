@@ -2,18 +2,22 @@
 //! (`wl-copy`/`wl-paste` + `wtype`/`ydotool`) and X11 (`xclip`/`xsel` +
 //! `xdotool`).
 
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, bail, eyre};
 
+use super::util::{IPC_TIMEOUT, is_wayland, run_output, run_success};
+use crate::app_settings::{COMMAND_KEY_MASK, CONTROL_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK};
+
 static CHANGE_COUNTER: AtomicIsize = AtomicIsize::new(0);
 
-fn is_wayland() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some()
-}
+/// How long a post waits for the user to release Shift, Alt, and Super before
+/// injecting Ctrl+V or Return so the shortcut is not turned into another chord.
+const MODIFIER_RELEASE_DEADLINE: Duration = Duration::from_secs(3);
+const MODIFIER_RELEASE_POLL: Duration = Duration::from_millis(10);
 
 /// Preserved clipboard text to restore after pasting.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -43,11 +47,21 @@ impl Clipboard {
     }
 
     pub fn write_text(&self, text: &str) -> Result<()> {
+        let bytes = text.as_bytes();
         let ok = if is_wayland() {
-            write_command("wl-copy", &[], text)
+            run_success("wl-copy", &[], Some(bytes), IPC_TIMEOUT)
         } else {
-            write_command("xclip", &["-selection", "clipboard", "-in"], text)
-                || write_command("xsel", &["--clipboard", "--input"], text)
+            run_success(
+                "xclip",
+                &["-selection", "clipboard", "-in"],
+                Some(bytes),
+                IPC_TIMEOUT,
+            ) || run_success(
+                "xsel",
+                &["--clipboard", "--input"],
+                Some(bytes),
+                IPC_TIMEOUT,
+            )
         };
         if !ok {
             bail!(
@@ -67,36 +81,11 @@ impl Clipboard {
 }
 
 fn read_command(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let output = run_output(program, args, None, IPC_TIMEOUT)?;
     if !output.status.success() {
         return None;
     }
     String::from_utf8(output.stdout).ok()
-}
-
-fn write_command(program: &str, args: &[&str], text: &str) -> bool {
-    let Ok(mut child) = Command::new(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    if let Some(mut stdin) = child.stdin.take()
-        && stdin.write_all(text.as_bytes()).is_err()
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-        return false;
-    }
-    child.wait().is_ok_and(|status| status.success())
 }
 
 fn verify_foreground(pid: i32) -> Result<()> {
@@ -108,24 +97,59 @@ fn verify_foreground(pid: i32) -> Result<()> {
     Ok(())
 }
 
-fn run_ok(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+/// Waits for Shift, Alt, Super (and Ctrl unless `control_ok`) to be released,
+/// then verifies the destination process is still focused.
+fn ready_to_post(pid: i32, control_ok: bool) -> Result<()> {
+    let blocked_mask = SHIFT_KEY_MASK
+        | OPTION_KEY_MASK
+        | COMMAND_KEY_MASK
+        | if control_ok { 0 } else { CONTROL_KEY_MASK };
+    let started = Instant::now();
+    while (super::input_state::hid_flags() & blocked_mask) != 0 {
+        if started.elapsed() >= MODIFIER_RELEASE_DEADLINE {
+            bail!("modifier keys stayed held; refusing to post output");
+        }
+        thread::sleep(MODIFIER_RELEASE_POLL);
+    }
+    verify_foreground(pid)
+}
+
+fn send_return_raw() -> bool {
+    if is_wayland() {
+        run_success("wtype", &["-k", "Return"], None, IPC_TIMEOUT)
+            || run_success("ydotool", &["key", "28:1", "28:0"], None, IPC_TIMEOUT)
+    } else {
+        run_success(
+            "xdotool",
+            &["key", "--clearmodifiers", "Return"],
+            None,
+            IPC_TIMEOUT,
+        )
+    }
 }
 
 pub fn post_paste(pid: i32) -> Result<()> {
-    verify_foreground(pid)?;
+    ready_to_post(pid, true)?;
     let ok = if is_wayland() {
         // Ctrl+V via wtype or ydotool (evdev 29=LCtrl, 47=V).
-        run_ok("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"])
-            || run_ok("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"])
+        run_success(
+            "wtype",
+            &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
+            None,
+            IPC_TIMEOUT,
+        ) || run_success(
+            "ydotool",
+            &["key", "29:1", "47:1", "47:0", "29:0"],
+            None,
+            IPC_TIMEOUT,
+        )
     } else {
-        run_ok("xdotool", &["key", "--clearmodifiers", "ctrl+v"])
+        run_success(
+            "xdotool",
+            &["key", "--clearmodifiers", "ctrl+v"],
+            None,
+            IPC_TIMEOUT,
+        )
     };
     if ok {
         Ok(())
@@ -137,13 +161,8 @@ pub fn post_paste(pid: i32) -> Result<()> {
 }
 
 pub fn post_return(pid: i32) -> Result<()> {
-    verify_foreground(pid)?;
-    let ok = if is_wayland() {
-        run_ok("wtype", &["-k", "Return"]) || run_ok("ydotool", &["key", "28:1", "28:0"])
-    } else {
-        run_ok("xdotool", &["key", "--clearmodifiers", "Return"])
-    };
-    if ok {
+    ready_to_post(pid, false)?;
+    if send_return_raw() {
         Ok(())
     } else {
         Err(eyre!("could not send Return"))
@@ -151,17 +170,33 @@ pub fn post_return(pid: i32) -> Result<()> {
 }
 
 pub fn type_text(text: &str, pid: i32) -> Result<()> {
-    verify_foreground(pid)?;
-    let ok = if is_wayland() {
-        run_ok("wtype", &["--", text]) || run_ok("ydotool", &["type", "--", text])
-    } else {
-        run_ok("xdotool", &["type", "--clearmodifiers", "--", text])
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(eyre!("could not type text into the active Linux window"))
+    ready_to_post(pid, false)?;
+    for line in text.split_inclusive('\n') {
+        let (segment, newline) = match line.strip_suffix('\n') {
+            Some(segment) => (segment.strip_suffix('\r').unwrap_or(segment), true),
+            None => (line, false),
+        };
+        if !segment.is_empty() {
+            let ok = if is_wayland() {
+                run_success("wtype", &["--", segment], None, IPC_TIMEOUT)
+                    || run_success("ydotool", &["type", "--", segment], None, IPC_TIMEOUT)
+            } else {
+                run_success(
+                    "xdotool",
+                    &["type", "--clearmodifiers", "--", segment],
+                    None,
+                    IPC_TIMEOUT,
+                )
+            };
+            if !ok {
+                return Err(eyre!("could not type text into the active Linux window"));
+            }
+        }
+        if newline && !send_return_raw() {
+            return Err(eyre!("could not send Return while typing text"));
+        }
     }
+    Ok(())
 }
 
 pub fn types_instead_of_pasting(_install: &Path) -> bool {

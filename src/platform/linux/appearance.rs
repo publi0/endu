@@ -1,9 +1,8 @@
 //! System appearance on Linux via the XDG Desktop Portal, GNOME settings, or
 //! `GTK_THEME`.
 
-use std::process::{Command, Stdio};
-
 use super::parsers::parse_dark_scheme;
+use super::util::{IPC_TIMEOUT, run_output};
 
 pub fn set_application_appearance(_dark: Option<bool>) {}
 
@@ -21,8 +20,9 @@ pub fn system_is_dark() -> bool {
 }
 
 fn query_portal_color_scheme() -> Option<bool> {
-    let output = Command::new("gdbus")
-        .args([
+    let output = run_output(
+        "gdbus",
+        &[
             "call",
             "--session",
             "--dest",
@@ -33,11 +33,10 @@ fn query_portal_color_scheme() -> Option<bool> {
             "org.freedesktop.portal.Settings.Read",
             "org.freedesktop.appearance",
             "color-scheme",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        ],
+        None,
+        IPC_TIMEOUT,
+    )?;
     if !output.status.success() {
         return None;
     }
@@ -46,12 +45,12 @@ fn query_portal_color_scheme() -> Option<bool> {
 }
 
 fn query_gsettings_color_scheme() -> Option<bool> {
-    let output = Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let output = run_output(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "color-scheme"],
+        None,
+        IPC_TIMEOUT,
+    )?;
     if !output.status.success() {
         return None;
     }
