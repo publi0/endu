@@ -10,6 +10,32 @@ runtime validation should be run on a Linux desktop (X11 or Wayland).
 RHEL 9.9 ships GNOME 40 on Wayland by default with PipeWire/WirePlumber,
 systemd, GNOME Keyring (`libsecret`) and glibc 2.34.
 
+### Corporate / no-admin (zero-root) setup on RHEL 9.9
+
+If you do **not** have `sudo` / administrator privileges on your RHEL 9.9
+workstation:
+
+1. **Install without root**: build `Endu-<version>-linux-x64.tar.gz` on an EL9
+   machine or container (glibc 2.34), copy the tarball to your workstation, and
+   run `scripts/install-linux.sh` — it installs strictly into `~/.local/bin/endu`
+   and `~/.local/share/applications/endu.desktop`.
+2. **Zero external clipboard or X11 tools needed**: Endu uses an in-process
+   `x11rb` backend for clipboard read/write/restore (works on both Xorg and
+   GNOME 40 XWayland without `xclip` or `wl-clipboard`), foreground verification
+   (no `xprop`), XInput2 hotkeys, and XTEST paste (no `xdotool`).
+3. **Choose your session**:
+   - **GNOME on Xorg (recommended without admin)**: select *GNOME on Xorg* from
+     the gear menu on the login screen. Global tap/hold shortcuts (XInput2),
+     clipboard, and automatic `Ctrl+V` / `Return` paste (XTEST) all work
+     out-of-the-box with zero root and zero extra packages.
+   - **GNOME 40 on Wayland (without admin)**: bind a user-level GNOME Custom
+     Shortcut (*Settings → Keyboard → View and Customize Shortcuts → Custom
+     Shortcuts*) to `~/.local/bin/endu toggle` (and optionally `~/.local/bin/endu
+     cancel`). Pressing the shortcut toggles locked recording over an owner-only
+     socket in `$XDG_RUNTIME_DIR`. Enable *Copy to clipboard on paste failure*
+     in Endu Settings so transcripts stay on the clipboard ready for `Ctrl+V`
+     (Mutter 40 blocks unprivileged synthetic keystrokes without `/dev/uinput`).
+
 ### 1. Build dependencies (RHEL 9.9)
 
 Enable CodeReady Linux Builder (CRB) for `-devel` packages, then install build

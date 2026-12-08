@@ -1,0 +1,741 @@
+//! Zero-root in-process X11 / XWayland services built on `x11rb`:
+//! - Clipboard ownership and reading (works on Xorg and GNOME 40 XWayland
+//!   without `xclip` or `wl-clipboard`, and without Wayland focus flashes).
+//! - Active window PID lookup (`_NET_ACTIVE_WINDOW` / `_NET_WM_PID`, no `xprop`).
+//! - Key injection (`Ctrl+V`, `Return`) via XTEST (no `xdotool` or `/dev/uinput`).
+//! - Global raw keyboard/mouse monitoring via XInput2 (`XI_RawKeyPress` /
+//!   `XI_RawKeyRelease` / `XI_RawButton*`, no `/dev/input` or `input` group).
+
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use x11rb::connection::Connection;
+use x11rb::protocol::Event;
+use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
+use x11rb::protocol::xproto::{
+    self, Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT, PropMode, SelectionNotifyEvent, Window, WindowClass,
+};
+use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
+
+use super::key_events::{self, KeyState, TranslatedEvent};
+use super::util::IPC_TIMEOUT;
+use crate::audio::CaptureInstant;
+use crate::suppression::InputEvent;
+use crate::suppression::hook::InputHook;
+
+const XK_CONTROL_L: u32 = 0xffe3;
+const XK_V: u32 = 0x0076;
+const XK_RETURN: u32 = 0xff0d;
+/// Standard Linux evdev + 8 X11 keycode fallbacks when mapping lookup fails.
+const FALLBACK_KEYCODE_CTRL_L: u8 = 37;
+const FALLBACK_KEYCODE_V: u8 = 55;
+const FALLBACK_KEYCODE_RETURN: u8 = 36;
+/// Cap clipboard reads at 2 MiB (512 Ki 32-bit words).
+const MAX_CLIPBOARD_WORDS: u32 = 512 * 1024;
+/// XInput2 `XIAllMasterDevices`.
+const XI_ALL_MASTER_DEVICES: u16 = 1;
+
+pub fn has_display() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+// ---------------------------------------------------------------------------
+// Foreground window PID (`_NET_ACTIVE_WINDOW` -> `_NET_WM_PID`)
+// ---------------------------------------------------------------------------
+
+pub fn active_window_pid() -> Option<i32> {
+    if !has_display() {
+        return None;
+    }
+    let (conn, screen_num) = RustConnection::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen_num)?.root;
+    let active_atom = intern_atom(&conn, b"_NET_ACTIVE_WINDOW")?;
+    let pid_atom = intern_atom(&conn, b"_NET_WM_PID")?;
+
+    let active_reply = conn
+        .get_property(false, root, active_atom, AtomEnum::WINDOW, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    let window = active_reply.value32()?.next()?;
+    if window == 0 {
+        return None;
+    }
+
+    let pid_reply = conn
+        .get_property(false, window, pid_atom, AtomEnum::CARDINAL, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    let pid = pid_reply.value32()?.next()?;
+    i32::try_from(pid).ok().filter(|&p| p > 0)
+}
+
+// ---------------------------------------------------------------------------
+// Key injection via XTEST (zero-root on Xorg)
+// ---------------------------------------------------------------------------
+
+pub fn send_ctrl_v() -> bool {
+    if !has_display() {
+        return false;
+    }
+    let Ok((conn, _)) = RustConnection::connect(None) else {
+        return false;
+    };
+    if conn
+        .xtest_get_version(2, 2)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_none()
+    {
+        return false;
+    }
+    let ctrl = find_keycode(&conn, XK_CONTROL_L).unwrap_or(FALLBACK_KEYCODE_CTRL_L);
+    let v = find_keycode(&conn, XK_V).unwrap_or(FALLBACK_KEYCODE_V);
+
+    let ctrl_down = fake_key(&conn, KEY_PRESS_EVENT, ctrl);
+    if !ctrl_down {
+        return false;
+    }
+    thread::sleep(Duration::from_millis(8));
+    let v_down = fake_key(&conn, KEY_PRESS_EVENT, v);
+    if v_down {
+        thread::sleep(Duration::from_millis(8));
+    }
+    // Always release both keys without short-circuiting so Ctrl cannot stick.
+    let v_up = !v_down || fake_key(&conn, KEY_RELEASE_EVENT, v);
+    let ctrl_up = fake_key(&conn, KEY_RELEASE_EVENT, ctrl);
+    v_down && v_up && ctrl_up
+}
+
+pub fn send_return() -> bool {
+    if !has_display() {
+        return false;
+    }
+    let Ok((conn, _)) = RustConnection::connect(None) else {
+        return false;
+    };
+    if conn
+        .xtest_get_version(2, 2)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_none()
+    {
+        return false;
+    }
+    let ret = find_keycode(&conn, XK_RETURN).unwrap_or(FALLBACK_KEYCODE_RETURN);
+    if !fake_key(&conn, KEY_PRESS_EVENT, ret) {
+        return false;
+    }
+    thread::sleep(Duration::from_millis(8));
+    fake_key(&conn, KEY_RELEASE_EVENT, ret)
+}
+
+fn fake_key(conn: &RustConnection, kind: u8, keycode: u8) -> bool {
+    conn.xtest_fake_input(kind, keycode, CURRENT_TIME, NONE, 0, 0, 0)
+        .is_ok()
+        && conn.flush().is_ok()
+}
+
+fn find_keycode(conn: &RustConnection, target_keysym: u32) -> Option<u8> {
+    let setup = conn.setup();
+    let min = setup.min_keycode;
+    let max = setup.max_keycode;
+    let count = max.checked_sub(min)?.checked_add(1)?;
+    let reply = conn.get_keyboard_mapping(min, count).ok()?.reply().ok()?;
+    let per = usize::from(reply.keysyms_per_keycode);
+    if per == 0 {
+        return None;
+    }
+    for offset in 0..usize::from(count) {
+        let start = offset * per;
+        let end = (start + per).min(reply.keysyms.len());
+        if reply.keysyms[start..end].contains(&target_keysym) {
+            return min.checked_add(u8::try_from(offset).ok()?);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// In-process X11 / XWayland clipboard (serves CLIPBOARD selection on a
+// blocking `poll(2)` thread — zero polling, zero external tools, zero flash)
+// ---------------------------------------------------------------------------
+
+enum ClipboardCommand {
+    Read(SyncSender<Option<String>>),
+    Write(String, SyncSender<bool>),
+    Clear(SyncSender<bool>),
+}
+
+struct ClipboardHandle {
+    sender: Mutex<SyncSender<ClipboardCommand>>,
+    wake_fd: OwnedFd,
+}
+
+impl ClipboardHandle {
+    fn wake(&self) {
+        let one: u64 = 1;
+        // SAFETY: Writes an 8-byte increment to a valid eventfd.
+        unsafe {
+            let _ = libc::write(
+                self.wake_fd.as_raw_fd(),
+                (&raw const one).cast(),
+                size_of::<u64>(),
+            );
+        }
+    }
+}
+
+static CLIPBOARD: OnceLock<Option<ClipboardHandle>> = OnceLock::new();
+
+fn clipboard_handle() -> Option<&'static ClipboardHandle> {
+    if !has_display() {
+        return None;
+    }
+    CLIPBOARD.get_or_init(start_clipboard_worker).as_ref()
+}
+
+pub fn read_clipboard() -> Option<String> {
+    let handle = clipboard_handle()?;
+    let (tx, rx) = sync_channel(1);
+    handle
+        .sender
+        .lock()
+        .ok()?
+        .try_send(ClipboardCommand::Read(tx))
+        .ok()?;
+    handle.wake();
+    rx.recv_timeout(IPC_TIMEOUT).ok().flatten()
+}
+
+pub fn write_clipboard(text: &str) -> bool {
+    let Some(handle) = clipboard_handle() else {
+        return false;
+    };
+    let (tx, rx) = sync_channel(1);
+    let sent = handle.sender.lock().ok().is_some_and(|s| {
+        s.try_send(ClipboardCommand::Write(text.to_owned(), tx))
+            .is_ok()
+    });
+    if !sent {
+        return false;
+    }
+    handle.wake();
+    rx.recv_timeout(IPC_TIMEOUT).unwrap_or(false)
+}
+
+pub fn clear_clipboard() -> bool {
+    let Some(handle) = clipboard_handle() else {
+        return false;
+    };
+    let (tx, rx) = sync_channel(1);
+    let sent = handle
+        .sender
+        .lock()
+        .ok()
+        .is_some_and(|s| s.try_send(ClipboardCommand::Clear(tx)).is_ok());
+    if !sent {
+        return false;
+    }
+    handle.wake();
+    rx.recv_timeout(IPC_TIMEOUT).unwrap_or(false)
+}
+
+struct ClipboardAtoms {
+    clipboard: Atom,
+    targets: Atom,
+    utf8_string: Atom,
+    text_plain_utf8: Atom,
+    text: Atom,
+    string: Atom,
+    property: Atom,
+    incr: Atom,
+}
+
+fn start_clipboard_worker() -> Option<ClipboardHandle> {
+    // SAFETY: Creates a non-blocking close-on-exec eventfd.
+    let wake_raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if wake_raw < 0 {
+        return None;
+    }
+    // SAFETY: `wake_raw` is a valid fresh file descriptor.
+    let wake_fd = unsafe { OwnedFd::from_raw_fd(wake_raw) };
+    let worker_wake = wake_fd.try_clone().ok()?;
+
+    let (cmd_tx, cmd_rx) = sync_channel::<ClipboardCommand>(16);
+    let (ready_tx, ready_rx) = sync_channel::<bool>(1);
+
+    let spawned = thread::Builder::new()
+        .name("endu-x11-clipboard".into())
+        .spawn(move || run_clipboard_loop(cmd_rx, worker_wake, ready_tx));
+    if spawned.is_err() {
+        return None;
+    }
+    if ready_rx.recv_timeout(IPC_TIMEOUT).ok() != Some(true) {
+        return None;
+    }
+    Some(ClipboardHandle {
+        sender: Mutex::new(cmd_tx),
+        wake_fd,
+    })
+}
+
+fn run_clipboard_loop(
+    cmd_rx: Receiver<ClipboardCommand>,
+    wake_fd: OwnedFd,
+    ready_tx: SyncSender<bool>,
+) {
+    let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+        let _ = ready_tx.send(false);
+        return;
+    };
+    let Some(screen) = conn.setup().roots.get(screen_num) else {
+        let _ = ready_tx.send(false);
+        return;
+    };
+    let root = screen.root;
+    let Ok(window) = conn.generate_id() else {
+        let _ = ready_tx.send(false);
+        return;
+    };
+    if conn
+        .create_window(
+            COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .is_err()
+        || conn.flush().is_err()
+    {
+        let _ = ready_tx.send(false);
+        return;
+    }
+    let Some(atoms) = resolve_clipboard_atoms(&conn) else {
+        let _ = ready_tx.send(false);
+        return;
+    };
+    let _ = ready_tx.send(true);
+
+    let mut owned_text: Option<String> = None;
+    let x11_fd = conn.stream().as_raw_fd();
+    let wake_raw = wake_fd.as_raw_fd();
+
+    loop {
+        while let Ok(Some(event)) = conn.poll_for_event() {
+            handle_selection_event(&conn, window, &atoms, &mut owned_text, event);
+        }
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                ClipboardCommand::Read(reply) => {
+                    let text = if let Some(owned) = &owned_text {
+                        Some(owned.clone())
+                    } else {
+                        read_selection_text(&conn, window, &atoms, &mut owned_text)
+                    };
+                    let _ = reply.send(text);
+                }
+                ClipboardCommand::Write(text, reply) => {
+                    owned_text = Some(text);
+                    let ok = conn
+                        .set_selection_owner(window, atoms.clipboard, CURRENT_TIME)
+                        .is_ok()
+                        && conn.flush().is_ok()
+                        && conn
+                            .get_selection_owner(atoms.clipboard)
+                            .ok()
+                            .and_then(|c| c.reply().ok())
+                            .is_some_and(|r| r.owner == window);
+                    if !ok {
+                        owned_text = None;
+                    }
+                    let _ = reply.send(ok);
+                }
+                ClipboardCommand::Clear(reply) => {
+                    owned_text = None;
+                    let ok = conn
+                        .set_selection_owner(NONE, atoms.clipboard, CURRENT_TIME)
+                        .is_ok()
+                        && conn.flush().is_ok();
+                    let _ = reply.send(ok);
+                }
+            }
+        }
+
+        let mut pollfds = [
+            libc::pollfd {
+                fd: x11_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_raw,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: Valid pollfd array; blocks with zero CPU usage until X11 or command arrives.
+        let ready = unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, -1) };
+        if ready < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if (pollfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            break;
+        }
+        if (pollfds[1].revents & libc::POLLIN) != 0 {
+            drain_eventfd(wake_raw);
+        }
+    }
+}
+
+fn resolve_clipboard_atoms(conn: &RustConnection) -> Option<ClipboardAtoms> {
+    Some(ClipboardAtoms {
+        clipboard: intern_atom(conn, b"CLIPBOARD")?,
+        targets: intern_atom(conn, b"TARGETS")?,
+        utf8_string: intern_atom(conn, b"UTF8_STRING")?,
+        text_plain_utf8: intern_atom(conn, b"text/plain;charset=utf-8")?,
+        text: intern_atom(conn, b"TEXT")?,
+        string: Atom::from(AtomEnum::STRING),
+        property: intern_atom(conn, b"ENDU_CLIPBOARD_DATA")?,
+        incr: intern_atom(conn, b"INCR")?,
+    })
+}
+
+fn handle_selection_event(
+    conn: &RustConnection,
+    _window: Window,
+    atoms: &ClipboardAtoms,
+    owned_text: &mut Option<String>,
+    event: Event,
+) {
+    match event {
+        Event::SelectionClear(clear) if clear.selection == atoms.clipboard => {
+            *owned_text = None;
+        }
+        Event::SelectionRequest(req) => {
+            let mut property = NONE;
+            if req.selection == atoms.clipboard
+                && let Some(text) = owned_text.as_deref()
+            {
+                let dest = if req.property == NONE {
+                    req.target
+                } else {
+                    req.property
+                };
+                if req.target == atoms.targets {
+                    let supported = [
+                        atoms.targets,
+                        atoms.utf8_string,
+                        atoms.text_plain_utf8,
+                        atoms.text,
+                        atoms.string,
+                    ];
+                    if conn
+                        .change_property32(
+                            PropMode::REPLACE,
+                            req.requestor,
+                            dest,
+                            AtomEnum::ATOM,
+                            &supported,
+                        )
+                        .is_ok()
+                    {
+                        property = dest;
+                    }
+                } else if req.target == atoms.utf8_string
+                    || req.target == atoms.text_plain_utf8
+                    || req.target == atoms.text
+                    || req.target == atoms.string
+                {
+                    if conn
+                        .change_property8(
+                            PropMode::REPLACE,
+                            req.requestor,
+                            dest,
+                            req.target,
+                            text.as_bytes(),
+                        )
+                        .is_ok()
+                    {
+                        property = dest;
+                    }
+                }
+            }
+            let notify = SelectionNotifyEvent {
+                response_type: xproto::SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time: req.time,
+                requestor: req.requestor,
+                selection: req.selection,
+                target: req.target,
+                property,
+            };
+            let _ = conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify);
+            let _ = conn.flush();
+        }
+        _ => {}
+    }
+}
+
+fn read_selection_text(
+    conn: &RustConnection,
+    window: Window,
+    atoms: &ClipboardAtoms,
+    owned_text: &mut Option<String>,
+) -> Option<String> {
+    for target in [atoms.utf8_string, atoms.string] {
+        let _ = conn.delete_property(window, atoms.property);
+        if conn
+            .convert_selection(
+                window,
+                atoms.clipboard,
+                target,
+                atoms.property,
+                CURRENT_TIME,
+            )
+            .is_err()
+            || conn.flush().is_err()
+        {
+            return None;
+        }
+        let deadline = Instant::now() + IPC_TIMEOUT;
+        let x11_fd = conn.stream().as_raw_fd();
+        'wait: loop {
+            while let Ok(Some(event)) = conn.poll_for_event() {
+                match event {
+                    Event::SelectionNotify(notify)
+                        if notify.selection == atoms.clipboard && notify.target == target =>
+                    {
+                        if notify.property == NONE {
+                            break 'wait;
+                        }
+                        let prop = conn
+                            .get_property(
+                                true,
+                                window,
+                                notify.property,
+                                AtomEnum::ANY,
+                                0,
+                                MAX_CLIPBOARD_WORDS,
+                            )
+                            .ok()?
+                            .reply()
+                            .ok()?;
+                        if prop.type_ == atoms.incr {
+                            return read_incr_property(conn, window, atoms, deadline);
+                        }
+                        return String::from_utf8(prop.value).ok();
+                    }
+                    other => handle_selection_event(conn, window, atoms, owned_text, other),
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let timeout_ms = i32::try_from(remaining.as_millis()).unwrap_or(50).min(50);
+            let mut pfd = libc::pollfd {
+                fd: x11_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: Valid single pollfd bounded by remaining deadline.
+            let ready = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+            if ready < 0
+                && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                return None;
+            }
+            if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+fn read_incr_property(
+    conn: &RustConnection,
+    window: Window,
+    atoms: &ClipboardAtoms,
+    deadline: Instant,
+) -> Option<String> {
+    let mut data = Vec::new();
+    let x11_fd = conn.stream().as_raw_fd();
+    let max_bytes = (MAX_CLIPBOARD_WORDS as usize) * 4;
+    loop {
+        while let Ok(Some(event)) = conn.poll_for_event() {
+            if let Event::PropertyNotify(prop_ev) = event
+                && prop_ev.window == window
+                && prop_ev.atom == atoms.property
+                && prop_ev.state == xproto::Property::NEW_VALUE
+            {
+                let chunk = conn
+                    .get_property(
+                        true,
+                        window,
+                        atoms.property,
+                        AtomEnum::ANY,
+                        0,
+                        MAX_CLIPBOARD_WORDS,
+                    )
+                    .ok()?
+                    .reply()
+                    .ok()?;
+                if chunk.value.is_empty() {
+                    return String::from_utf8(data).ok();
+                }
+                if data.len().saturating_add(chunk.value.len()) > max_bytes {
+                    return None;
+                }
+                data.extend_from_slice(&chunk.value);
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let timeout_ms = i32::try_from(remaining.as_millis()).unwrap_or(50).min(50);
+        let mut pfd = libc::pollfd {
+            fd: x11_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: Valid single pollfd bounded by remaining deadline.
+        let ready = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
+        if ready < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Global raw input monitor via XInput2 (zero-root on Xorg)
+// ---------------------------------------------------------------------------
+
+pub struct XInput2Monitor {
+    conn: RustConnection,
+    state: KeyState,
+}
+
+impl XInput2Monitor {
+    pub fn open() -> Option<Self> {
+        if !has_display() {
+            return None;
+        }
+        let (conn, screen_num) = RustConnection::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen_num)?.root;
+        let version = conn.xinput_xi_query_version(2, 0).ok()?.reply().ok()?;
+        if version.major_version < 2 {
+            return None;
+        }
+        let mask = xinput::EventMask {
+            deviceid: XI_ALL_MASTER_DEVICES,
+            mask: vec![
+                XIEventMask::RAW_KEY_PRESS
+                    | XIEventMask::RAW_KEY_RELEASE
+                    | XIEventMask::RAW_BUTTON_PRESS
+                    | XIEventMask::RAW_BUTTON_RELEASE,
+            ],
+        };
+        conn.xinput_xi_select_events(root, &[mask]).ok()?;
+        conn.flush().ok()?;
+        Some(Self {
+            conn,
+            state: KeyState::default(),
+        })
+    }
+
+    pub fn raw_fd(&self) -> RawFd {
+        self.conn.stream().as_raw_fd()
+    }
+
+    /// Drains pending XInput2 raw events and feeds them to `hook`.
+    /// Returns `false` if the X11 connection was closed.
+    pub fn drain(&mut self, hook: &InputHook) -> bool {
+        loop {
+            match self.conn.poll_for_event() {
+                Ok(Some(event)) => self.handle_event(hook, event),
+                Ok(None) => return true,
+                Err(_) => return false,
+            }
+        }
+    }
+
+    fn handle_event(&mut self, hook: &InputHook, event: Event) {
+        let now = CaptureInstant::now();
+        match event {
+            Event::XinputRawKeyPress(ev) => {
+                if let Some(code) = x11_keycode_to_evdev(ev.detail)
+                    && let Some(TranslatedEvent::Input {
+                        event: input,
+                        repeat,
+                    }) = key_events::translate(&mut self.state, key_events::EV_KEY, code, 1)
+                {
+                    super::input_state::update(self.state.flags(), &self.state.keys);
+                    let _ = hook.observe(input, now, repeat);
+                }
+            }
+            Event::XinputRawKeyRelease(ev) => {
+                if let Some(code) = x11_keycode_to_evdev(ev.detail)
+                    && let Some(TranslatedEvent::Input {
+                        event: input,
+                        repeat,
+                    }) = key_events::translate(&mut self.state, key_events::EV_KEY, code, 0)
+                {
+                    super::input_state::update(self.state.flags(), &self.state.keys);
+                    let _ = hook.observe(input, now, repeat);
+                }
+            }
+            Event::XinputRawButtonPress(ev) => match ev.detail {
+                4..=7 => hook.activity.mark_interaction(InputEvent::MouseDown),
+                1 | 2 | 3 | 8 | 9 => {
+                    let _ = hook.observe(InputEvent::MouseDown, now, false);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+fn x11_keycode_to_evdev(detail: u32) -> Option<u16> {
+    let evdev = detail.checked_sub(8)?;
+    u16::try_from(evdev).ok()
+}
+
+fn intern_atom(conn: &RustConnection, name: &[u8]) -> Option<Atom> {
+    conn.intern_atom(false, name)
+        .ok()?
+        .reply()
+        .ok()
+        .map(|r| r.atom)
+        .filter(|&a| a != NONE)
+}
+
+fn drain_eventfd(fd: RawFd) {
+    let mut counter: u64 = 0;
+    // SAFETY: Reads an 8-byte counter from a valid non-blocking eventfd.
+    unsafe {
+        let _ = libc::read(fd, (&raw mut counter).cast(), size_of::<u64>());
+    }
+}

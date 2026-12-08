@@ -5,6 +5,7 @@ pub mod app;
 pub mod appearance;
 pub mod audio;
 pub mod clamshell;
+pub mod control_socket;
 pub mod credentials;
 pub mod event_tap;
 pub mod foreground;
@@ -24,5 +25,6 @@ pub mod text;
 mod uinput;
 pub mod update_check;
 mod util;
+pub mod x11;
 
 pub use super::fallback::{dictation_hud, permission_guide, status_item};

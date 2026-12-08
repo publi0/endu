@@ -41,26 +41,30 @@ fn prefer_x11_clipboard() -> bool {
 
 fn read_clipboard_text() -> Option<String> {
     if prefer_x11_clipboard() {
-        read_command(
-            "xclip",
-            &["-selection", "clipboard", "-t", "UTF8_STRING", "-o"],
-        )
-        .or_else(|| read_command("xsel", &["--clipboard", "--output"]))
-        .or_else(|| {
-            is_wayland()
-                .then(|| {
-                    read_command(
-                        "wl-paste",
-                        &["--no-newline", "--type", "text/plain;charset=utf-8"],
-                    )
-                })
-                .flatten()
-        })
+        super::x11::read_clipboard()
+            .or_else(|| {
+                read_command(
+                    "xclip",
+                    &["-selection", "clipboard", "-t", "UTF8_STRING", "-o"],
+                )
+            })
+            .or_else(|| read_command("xsel", &["--clipboard", "--output"]))
+            .or_else(|| {
+                is_wayland()
+                    .then(|| {
+                        read_command(
+                            "wl-paste",
+                            &["--no-newline", "--type", "text/plain;charset=utf-8"],
+                        )
+                    })
+                    .flatten()
+            })
     } else {
         read_command(
             "wl-paste",
             &["--no-newline", "--type", "text/plain;charset=utf-8"],
         )
+        .or_else(super::x11::read_clipboard)
         .or_else(|| {
             std::env::var_os("DISPLAY").and_then(|_| {
                 read_command(
@@ -74,23 +78,36 @@ fn read_clipboard_text() -> Option<String> {
 }
 
 fn write_clipboard_bytes(bytes: &[u8]) -> bool {
-    if bytes.is_empty() && is_wayland() && !prefer_x11_clipboard() {
-        return run_status("wl-copy", &["--clear"], None, IPC_TIMEOUT);
+    if bytes.is_empty() {
+        if prefer_x11_clipboard() && super::x11::clear_clipboard() {
+            return true;
+        }
+        if is_wayland() && run_status("wl-copy", &["--clear"], None, IPC_TIMEOUT) {
+            return true;
+        }
+        if !prefer_x11_clipboard() && super::x11::clear_clipboard() {
+            return true;
+        }
     }
+    let text = std::str::from_utf8(bytes).ok();
     if prefer_x11_clipboard() {
-        run_status(
-            "xclip",
-            &["-selection", "clipboard", "-t", "UTF8_STRING", "-in"],
-            Some(bytes),
-            IPC_TIMEOUT,
-        ) || run_status(
-            "xsel",
-            &["--clipboard", "--input"],
-            Some(bytes),
-            IPC_TIMEOUT,
-        ) || (is_wayland() && run_status("wl-copy", &[], Some(bytes), IPC_TIMEOUT))
+        text.is_some_and(super::x11::write_clipboard)
+            || run_status(
+                "xclip",
+                &["-selection", "clipboard", "-t", "UTF8_STRING", "-in"],
+                Some(bytes),
+                IPC_TIMEOUT,
+            )
+            || run_status(
+                "xsel",
+                &["--clipboard", "--input"],
+                Some(bytes),
+                IPC_TIMEOUT,
+            )
+            || (is_wayland() && run_status("wl-copy", &[], Some(bytes), IPC_TIMEOUT))
     } else {
         run_status("wl-copy", &[], Some(bytes), IPC_TIMEOUT)
+            || text.is_some_and(super::x11::write_clipboard)
             || (std::env::var_os("DISPLAY").is_some()
                 && (run_status(
                     "xclip",
@@ -198,12 +215,14 @@ fn send_return_raw() -> bool {
             || run_status("wtype", &["-k", "Return"], None, IPC_TIMEOUT)
             || run_status("ydotool", &["key", "28:1", "28:0"], None, IPC_TIMEOUT)
     } else {
-        run_status(
-            "xdotool",
-            &["key", "--clearmodifiers", "Return"],
-            None,
-            IPC_TIMEOUT,
-        ) || super::uinput::send_return()
+        super::x11::send_return()
+            || run_status(
+                "xdotool",
+                &["key", "--clearmodifiers", "Return"],
+                None,
+                IPC_TIMEOUT,
+            )
+            || super::uinput::send_return()
     }
 }
 
@@ -226,18 +245,21 @@ pub fn post_paste(pid: i32) -> Result<()> {
                 IPC_TIMEOUT,
             )
     } else {
-        run_status(
-            "xdotool",
-            &["key", "--clearmodifiers", "ctrl+v"],
-            None,
-            IPC_TIMEOUT,
-        ) || super::uinput::send_ctrl_v()
+        // In-process XTEST works on Xorg without root or `xdotool`.
+        super::x11::send_ctrl_v()
+            || run_status(
+                "xdotool",
+                &["key", "--clearmodifiers", "ctrl+v"],
+                None,
+                IPC_TIMEOUT,
+            )
+            || super::uinput::send_ctrl_v()
     };
     if ok {
         Ok(())
     } else {
         Err(eyre!(
-            "could not send Ctrl+V (grant `/dev/uinput` access to the `input` group on Wayland/RHEL 9, or install `xdotool` on X11)"
+            "could not send Ctrl+V (on Wayland without `/dev/uinput` access, use GNOME on Xorg for rootless auto-paste or enable Copy on paste failure in Settings)"
         ))
     }
 }

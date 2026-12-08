@@ -12,10 +12,17 @@ pub fn microphone() -> PermissionState {
     PermissionState::Ready
 }
 
-/// Ready when at least one `/dev/input/event*` device is readable by this
-/// user; otherwise the user needs `input` group membership.
+/// Ready when `/dev/input/event*` is readable (evdev), when X11 XInput2 is
+/// available (rootless Xorg), or on Wayland (where rootless users trigger
+/// dictation via `endu toggle` bound to a GNOME Custom Shortcut).
 pub fn input_monitoring() -> PermissionState {
     if cfg!(test) {
+        return PermissionState::Ready;
+    }
+    if !super::util::is_wayland() && super::x11::has_display() {
+        return PermissionState::Ready;
+    }
+    if super::util::is_wayland() {
         return PermissionState::Ready;
     }
     let readable = fs::read_dir("/dev/input")

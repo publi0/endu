@@ -23,6 +23,9 @@ pub struct Application {
 }
 
 fn capture_x11_pid() -> Option<i32> {
+    if let Some(pid) = super::x11::active_window_pid() {
+        return Some(pid);
+    }
     if let Some(output) = run_output(
         "xdotool",
         &["getactivewindow", "getwindowpid"],

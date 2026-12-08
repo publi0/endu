@@ -79,6 +79,12 @@ struct Cli {
 enum Command {
     /// Verify vocabulary parameter support using a short built-in sample.
     ValidateVocabulary,
+    /// Toggle dictation on a running Endu instance (for rootless Wayland shortcuts).
+    #[cfg(target_os = "linux")]
+    Toggle,
+    /// Cancel active dictation on a running Endu instance.
+    #[cfg(target_os = "linux")]
+    Cancel,
     /// Run the desktop app (the default).
     App {
         /// Override the configured microphone preference order.
@@ -155,6 +161,10 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        Command::Toggle => platform::control_socket::send_command("toggle"),
+        #[cfg(target_os = "linux")]
+        Command::Cancel => platform::control_socket::send_command("cancel"),
         Command::App {
             device,
             preview_dictation,
