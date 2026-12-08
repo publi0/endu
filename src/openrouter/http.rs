@@ -83,6 +83,7 @@ fn request(url: &str, api_key: &str, body: Option<&str>, timeout: Duration) -> R
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(10).min(timeout)))
             .timeout_global(Some(timeout))
+            .tls_config(crate::providers::http_pool::tls_config())
             .build(),
     );
     let mut response = if let Some(body) = body {

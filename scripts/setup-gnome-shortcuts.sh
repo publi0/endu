@@ -65,6 +65,11 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx "$media_schema"; then
   exit 0
 fi
 
+if [ "$(gsettings writable "$media_schema" custom-keybindings 2>/dev/null || printf 'false')" != "true" ]; then
+  printf 'GNOME custom-keybindings is locked by system policy (dconf); add "%s" toggle manually in Settings -> Keyboard -> Custom Shortcuts if allowed.\n' "$bin_path" >&2
+  exit 1
+fi
+
 if ! current=$(gsettings get "$media_schema" custom-keybindings 2>/dev/null); then
   printf 'Could not read existing GNOME custom-keybindings; refusing to overwrite.\n' >&2
   exit 1

@@ -152,7 +152,7 @@ Terminal=false
 Categories=Utility;Audio;AudioVideo;
 Keywords=dictation;voice;speech;microphone;transcription;
 StartupWMClass=endu
-Actions=Toggle;Cancel;
+Actions=Toggle;Cancel;Quit;
 
 [Desktop Action Toggle]
 Name=Toggle Dictation
@@ -161,6 +161,10 @@ Exec="$target" toggle
 [Desktop Action Cancel]
 Name=Cancel Dictation
 Exec="$target" cancel
+
+[Desktop Action Quit]
+Name=Quit Endu
+Exec="$target" quit
 EOF
 chmod 0644 "$app_dir/endu.desktop"
 

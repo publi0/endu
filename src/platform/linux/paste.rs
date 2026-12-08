@@ -157,12 +157,11 @@ impl Clipboard {
         let Some(previous) = &snapshot.text else {
             return Ok(());
         };
-        // Guard against overwriting a newer copy the user made during
-        // PASTE_RESTORE_DELAY (since Linux has no global change_count counter).
+        // Guard against overwriting a newer copy (text or non-text image/file)
+        // the user made during PASTE_RESTORE_DELAY.
         let expected = LAST_WRITTEN.lock().ok().and_then(|mut guard| guard.take());
         if let Some(expected) = expected
-            && let Some(current) = read_clipboard_text()
-            && current != expected
+            && read_clipboard_text().as_deref() != Some(expected.as_str())
         {
             tracing::debug!("clipboard changed externally before restore; keeping user's copy");
             return Ok(());

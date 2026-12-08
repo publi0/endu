@@ -85,6 +85,9 @@ enum Command {
     /// Cancel active dictation on a running Endu instance.
     #[cfg(target_os = "linux")]
     Cancel,
+    /// Quit the running Endu instance cleanly.
+    #[cfg(target_os = "linux")]
+    Quit,
     /// Run the desktop app (the default).
     App {
         /// Override the configured microphone preference order.
@@ -165,6 +168,8 @@ fn main() -> Result<()> {
         Command::Toggle => platform::control_socket::send_command("toggle"),
         #[cfg(target_os = "linux")]
         Command::Cancel => platform::control_socket::send_command("cancel"),
+        #[cfg(target_os = "linux")]
+        Command::Quit => platform::control_socket::send_command("quit"),
         Command::App {
             device,
             preview_dictation,

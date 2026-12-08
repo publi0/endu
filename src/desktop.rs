@@ -186,10 +186,10 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
     // Wayland input monitoring always sees `server_available() == true` and
     // second-launch `show` requests work from startup.
     #[cfg(target_os = "linux")]
-    let linux_show_rx = if preview.is_none() && !hud_preview {
-        let (show_tx, show_rx) = mpsc::sync_channel::<()>(4);
-        crate::platform::control_socket::start_server(show_tx);
-        Some(show_rx)
+    let linux_app_rx = if preview.is_none() && !hud_preview {
+        let (app_tx, app_rx) = mpsc::sync_channel(4);
+        crate::platform::control_socket::start_server(app_tx);
+        Some(app_rx)
     } else {
         None
     };
@@ -236,7 +236,11 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         })
     });
     let app_window: AppWindowSlot = Rc::new(RefCell::new(None));
-    let application = gpui_platform::application();
+    let application = if preview.is_none() && !hud_preview {
+        gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit)
+    } else {
+        gpui_platform::application()
+    };
     {
         let app_window = app_window.clone();
         let listener_start = listener_start.clone();
@@ -306,32 +310,34 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
             tracing::error!(%error, "could not open Endu");
         }
         #[cfg(target_os = "linux")]
-        if let Some(show_rx) = linux_show_rx {
+        if let Some(app_rx) = linux_app_rx {
             let show_window = ui.app_window.clone();
             let show_listener = ui.listener_start.clone();
             let show_history = ui.history.clone();
             cx.spawn(async move |cx| {
-                let mut rx = show_rx;
+                let mut rx = app_rx;
                 loop {
-                    let (received, next_rx) = cx
+                    let (cmd, next_rx) = cx
                         .background_executor()
-                        .spawn(async move {
-                            let ok = rx.recv().is_ok();
-                            (ok, rx)
-                        })
+                        .spawn(async move { (rx.recv().ok(), rx) })
                         .await;
                     rx = next_rx;
-                    if !received {
+                    let Some(cmd) = cmd else {
                         break;
-                    }
+                    };
                     let window = show_window.clone();
                     let start = show_listener.clone();
                     let hist = show_history.clone();
-                    cx.update(|cx| {
-                        if let Err(error) =
-                            crate::app_window::open_or_focus(&window, start, hist, cx)
-                        {
-                            tracing::error!(%error, "could not reopen Endu window");
+                    cx.update(|cx| match cmd {
+                        crate::platform::control_socket::AppCommand::Show => {
+                            if let Err(error) =
+                                crate::app_window::open_or_focus(&window, start, hist, cx)
+                            {
+                                tracing::error!(%error, "could not reopen Endu window");
+                            }
+                        }
+                        crate::platform::control_socket::AppCommand::Quit => {
+                            cx.quit();
                         }
                     });
                 }

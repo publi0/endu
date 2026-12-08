@@ -9,7 +9,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -36,6 +36,12 @@ const IO_TIMEOUT: Duration = Duration::from_secs(1);
 pub enum ControlTrigger {
     Toggle,
     Cancel,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AppCommand {
+    Show,
+    Quit,
 }
 
 struct TriggerSink {
@@ -75,7 +81,11 @@ pub fn socket_path() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("endu-{uid}"));
     let _ = fs::create_dir_all(&dir);
     let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    dir.join(SOCKET_NAME)
+    if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.uid() == uid && meta.is_dir()) {
+        dir.join(SOCKET_NAME)
+    } else {
+        std::env::temp_dir().join(format!("endu-control-{uid}-{}.sock", std::process::id()))
+    }
 }
 
 /// Sends a command (`"toggle"`, `"cancel"`, or `"show"`) to the running Endu
@@ -101,6 +111,11 @@ pub fn send_command(command: &str) -> Result<()> {
     let mut reply = [0u8; 16];
     let n = stream.read(&mut reply).unwrap_or(0);
     if !reply[..n].starts_with(b"ok") {
+        if matches!(command, "toggle" | "cancel") {
+            notify_failure(
+                "Endu could not start dictation right now. Open Endu to check settings.",
+            );
+        }
         bail!("Endu rejected command `{command}`");
     }
     Ok(())
@@ -115,10 +130,10 @@ fn notify_failure(message: &str) {
     );
 }
 
-/// Starts the dedicated control-socket thread once per process so `show` works
-/// immediately after startup (even before the listener starts) and socket I/O
-/// never touches the shortcut thread.
-pub fn start_server(show_tx: SyncSender<()>) {
+/// Starts the dedicated control-socket thread once per process so `show` and
+/// `quit` work immediately after startup (even before the listener starts) and
+/// socket I/O never touches the shortcut thread.
+pub fn start_server(app_tx: SyncSender<AppCommand>) {
     if cfg!(test) {
         return;
     }
@@ -128,7 +143,7 @@ pub fn start_server(show_tx: SyncSender<()>) {
         };
         let spawned = thread::Builder::new()
             .name("endu-control-sock".into())
-            .spawn(move || run_server_loop(listener, show_tx));
+            .spawn(move || run_server_loop(listener, app_tx));
         spawned.is_ok()
     });
 }
@@ -190,7 +205,7 @@ fn peer_is_same_user(stream: &UnixStream) -> bool {
     cred.uid == my_uid
 }
 
-fn run_server_loop(listener: UnixListener, show_tx: SyncSender<()>) {
+fn run_server_loop(listener: UnixListener, app_tx: SyncSender<AppCommand>) {
     for stream in listener.incoming().flatten() {
         if !peer_is_same_user(&stream) {
             continue;
@@ -202,7 +217,8 @@ fn run_server_loop(listener: UnixListener, show_tx: SyncSender<()>) {
         let n = stream.read(&mut buf).unwrap_or(0);
         let cmd = std::str::from_utf8(&buf[..n]).unwrap_or("").trim();
         let ok = match cmd {
-            "show" => show_tx.try_send(()).is_ok(),
+            "show" => app_tx.try_send(AppCommand::Show).is_ok(),
+            "quit" => app_tx.try_send(AppCommand::Quit).is_ok(),
             "toggle" => {
                 if hotkey_capture_active() || dictation_hotkey().is_empty() {
                     false

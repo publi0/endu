@@ -316,6 +316,7 @@ pub fn check_key(provider: Provider, config: &Config) -> Result<String> {
             .max_redirects(0)
             .https_only(true)
             .timeout_global(Some(Duration::from_secs(15)))
+            .tls_config(super::http_pool::tls_config())
             .build(),
     );
     let (name, value) = authorization(provider, &key);

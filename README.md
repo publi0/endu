@@ -138,7 +138,7 @@ precisar instalar `xclip`, `wl-clipboard` ou `xdotool`:
 ```sh
 mkdir -p /tmp/endu-setup && cd /tmp/endu-setup
 tar -xzf ~/Downloads/Endu-<versão>-linux-x64.tar.gz
-./install-linux.sh --autostart
+sh install-linux.sh --autostart
 ```
 
 O instalador coloca o binário em `~/.local/bin/endu`, instala o ícone e o

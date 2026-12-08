@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +38,8 @@ pub fn closed() -> bool {
 }
 
 fn spawn_lid_monitor() -> Option<(Child, &'static str)> {
-    if let Ok(child) = Command::new("gdbus")
+    let mut gdbus = Command::new("gdbus");
+    gdbus
         .args([
             "monitor",
             "--system",
@@ -48,17 +50,30 @@ fn spawn_lid_monitor() -> Option<(Child, &'static str)> {
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+        .stderr(Stdio::null());
+    // SAFETY: `prctl(PR_SET_PDEATHSIG, SIGTERM)` is async-signal-safe and
+    // ensures the monitor exits if Endu dies unexpectedly.
+    unsafe {
+        gdbus.pre_exec(|| {
+            let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    if let Ok(child) = gdbus.spawn() {
         return Some((child, "LidClosed"));
     }
-    let child = Command::new("acpi_listen")
-        .stdin(Stdio::null())
+    let mut acpi = Command::new("acpi_listen");
+    acpi.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // SAFETY: `prctl(PR_SET_PDEATHSIG, SIGTERM)` is async-signal-safe.
+    unsafe {
+        acpi.pre_exec(|| {
+            let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let child = acpi.spawn().ok()?;
     Some((child, "button/lid"))
 }
 

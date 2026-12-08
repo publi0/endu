@@ -52,11 +52,15 @@ pub fn run_status(
     if let Some(bytes) = stdin_bytes
         && let Some(mut stdin) = child.stdin.take()
     {
-        let payload = bytes.to_vec();
+        let mut payload = bytes.to_vec();
         let _ = std::thread::Builder::new()
             .name("endu-ipc-stdin".into())
             .spawn(move || {
                 let _ = stdin.write_all(&payload);
+                for byte in &mut payload {
+                    // SAFETY: Volatile zeroing keeps secrets from lingering on the heap.
+                    unsafe { std::ptr::write_volatile(byte, 0) };
+                }
             });
     }
 
@@ -116,11 +120,15 @@ pub fn run_output(
     if let Some(bytes) = stdin_bytes
         && let Some(mut stdin) = child.stdin.take()
     {
-        let payload = bytes.to_vec();
+        let mut payload = bytes.to_vec();
         let _ = std::thread::Builder::new()
             .name("endu-ipc-stdin".into())
             .spawn(move || {
                 let _ = stdin.write_all(&payload);
+                for byte in &mut payload {
+                    // SAFETY: Volatile zeroing keeps secrets from lingering on the heap.
+                    unsafe { std::ptr::write_volatile(byte, 0) };
+                }
             });
     }
 

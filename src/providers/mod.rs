@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{LazyLock, RwLock};
 
 pub mod batch;
-mod http_pool;
+pub(crate) mod http_pool;
 pub mod keys;
 mod meta;
 mod model_notices;

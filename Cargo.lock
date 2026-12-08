@@ -6870,6 +6870,7 @@ dependencies = [
  "objc2-service-management",
  "rodio",
  "rubato",
+ "rustls-native-certs",
  "security-framework",
  "serde",
  "serde_json",

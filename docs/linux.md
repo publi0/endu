@@ -15,20 +15,24 @@ systemd, GNOME Keyring (`libsecret`) and glibc 2.34.
 If you do **not** have `sudo` / administrator privileges on your RHEL 9.9
 workstation:
 
-1. **Install without root (one command)**: build
-   `Endu-<version>-linux-x64.tar.gz` on an EL9 machine or container (glibc
-   2.34), copy the tarball to your workstation, extract it, and run:
+1. **Install without root (one command)**: download
+   `Endu-<version>-linux-x64.tar.gz` from GitHub Releases (built on EL9 /
+   glibc 2.34), extract it, and run:
    ```sh
    tar -xzf Endu-<version>-linux-x64.tar.gz
-   ./install-linux.sh --autostart
+   sh install-linux.sh --autostart
    ```
+   Using `sh install-linux.sh` works even when `/tmp` is mounted `noexec`.
    This installs `~/.local/bin/endu`, the SVG app icon, the desktop launcher
-   (`~/.local/share/applications/endu.desktop`, with Toggle/Cancel actions),
+   (`~/.local/share/applications/endu.desktop`, with Toggle/Cancel/Quit actions),
    Launch at Login (`~/.config/autostart/endu.desktop`), and automatically
    registers GNOME Custom Shortcuts (`<Super><Alt>space` for `endu toggle`,
    `<Super><Alt>Escape` for `endu cancel`) when running on GNOME Wayland.
-   Customize shortcuts anytime with `./setup-gnome-shortcuts.sh --toggle "<Super>d"`
-   or remove everything cleanly with `./uninstall-linux.sh`.
+   Customize shortcuts anytime with
+   `~/.local/share/endu/setup-gnome-shortcuts.sh --toggle "<Super>d"`
+   or remove everything cleanly with `~/.local/share/endu/uninstall-linux.sh`.
+   Note: if corporate `fapolicyd` blocks unsigned binaries in `$HOME`, an admin
+   trust rule is required (or set `XDG_BIN_HOME` to an allowlisted directory).
 2. **Zero external clipboard or X11 tools needed**: Endu uses an in-process
    `x11rb` backend for clipboard read/write/restore (works on both Xorg and
    GNOME 40 XWayland without `xclip` or `wl-clipboard`), foreground verification

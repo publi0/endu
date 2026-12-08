@@ -41,12 +41,44 @@ pub(super) struct Checkout {
     pub(super) pooled: bool,
 }
 
+/// Builds a `ureq` TLS config that trusts the operating system's CA store
+/// (including corporate TLS-inspection CAs in `/etc/pki/ca-trust` on RHEL 9),
+/// falling back to `WebPki` if no native certificates are available.
+pub(crate) fn tls_config() -> ureq::tls::TlsConfig {
+    static NATIVE_CERTS: LazyLock<Vec<ureq::tls::Certificate<'static>>> = LazyLock::new(|| {
+        let loaded = rustls_native_certs::load_native_certs();
+        if !loaded.errors.is_empty() {
+            tracing::debug!(
+                errors = loaded.errors.len(),
+                "some OS root certificates could not be loaded"
+            );
+        }
+        loaded
+            .certs
+            .into_iter()
+            .map(|der| ureq::tls::Certificate::from_der(der.as_ref()).to_owned())
+            .collect()
+    });
+    if NATIVE_CERTS.is_empty() {
+        ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::WebPki)
+            .build()
+    } else {
+        ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::new_with_certs(
+                NATIVE_CERTS.as_slice(),
+            ))
+            .build()
+    }
+}
+
 fn pool_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .max_idle_age(POOL_IDLE)
+            .tls_config(tls_config())
             .build(),
     )
 }
