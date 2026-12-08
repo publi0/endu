@@ -177,10 +177,11 @@ jobs:
             binutils tar gzip curl
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain stable
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Build and package EL9 Linux tarball
         if: steps.check.outputs.build == 'true'
-        run: scripts/package-linux.sh
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          scripts/package-linux.sh
       - name: Upload Linux release asset
         if: steps.check.outputs.build == 'true'
         env:
