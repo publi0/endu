@@ -1008,7 +1008,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "System follows your Mac's light or dark mode.",
         "Sistema sigue el modo claro u oscuro de tu Mac.",
     ),
-    ("Tap or hold", "Tocar/mantener"),
+    ("Tap or hold", "Tocar/pulsar"),
     (
         "Tap the shortcut to keep recording and tap again to stop, or hold and release. Endu trims silence, transcribes with your selected provider, and pastes the text once these permissions and your key are in place.",
         "Toca el atajo para grabar y vuelve a tocarlo para parar, o mantén y suelta. Endu recorta el silencio, transcribe con el proveedor elegido y pega el texto en cuanto estén listos estos permisos y tu clave.",
