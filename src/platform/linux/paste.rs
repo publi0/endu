@@ -1,6 +1,6 @@
-//! Linux clipboard and paste/type primitives supporting both Wayland
-//! (`wl-copy`/`wl-paste` + `wtype`/`ydotool`) and X11 (`xclip`/`xsel` +
-//! `xdotool`).
+//! Linux clipboard and paste/type primitives supporting RHEL 9 GNOME Wayland
+//! (native `/dev/uinput` + `wl-clipboard`/XWayland fallback), wlroots Wayland
+//! (`wtype`/`ydotool`), and X11 (`xclip`/`xsel` + `xdotool`).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -38,7 +38,12 @@ impl Clipboard {
 
     pub fn capture(&self) -> Result<ClipboardSnapshot> {
         let text = if is_wayland() {
-            read_command("wl-paste", &["--no-newline"])
+            read_command("wl-paste", &["--no-newline"]).or_else(|| {
+                std::env::var_os("DISPLAY").and_then(|_| {
+                    read_command("xclip", &["-selection", "clipboard", "-o"])
+                        .or_else(|| read_command("xsel", &["--clipboard", "--output"]))
+                })
+            })
         } else {
             read_command("xclip", &["-selection", "clipboard", "-o"])
                 .or_else(|| read_command("xsel", &["--clipboard", "--output"]))
@@ -50,6 +55,18 @@ impl Clipboard {
         let bytes = text.as_bytes();
         let ok = if is_wayland() {
             run_success("wl-copy", &[], Some(bytes), IPC_TIMEOUT)
+                || (std::env::var_os("DISPLAY").is_some()
+                    && (run_success(
+                        "xclip",
+                        &["-selection", "clipboard", "-in"],
+                        Some(bytes),
+                        IPC_TIMEOUT,
+                    ) || run_success(
+                        "xsel",
+                        &["--clipboard", "--input"],
+                        Some(bytes),
+                        IPC_TIMEOUT,
+                    )))
         } else {
             run_success(
                 "xclip",
@@ -89,7 +106,11 @@ fn read_command(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn verify_foreground(pid: i32) -> Result<()> {
+    if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
+        return Ok(());
+    }
     if let Ok(app) = super::foreground::Application::capture()
+        && app.pid() != super::foreground::WAYLAND_UNIDENTIFIED_PID
         && app.pid() != pid
     {
         bail!("the active window changed before posting output");
@@ -116,7 +137,8 @@ fn ready_to_post(pid: i32, control_ok: bool) -> Result<()> {
 
 fn send_return_raw() -> bool {
     if is_wayland() {
-        run_success("wtype", &["-k", "Return"], None, IPC_TIMEOUT)
+        super::uinput::send_return()
+            || run_success("wtype", &["-k", "Return"], None, IPC_TIMEOUT)
             || run_success("ydotool", &["key", "28:1", "28:0"], None, IPC_TIMEOUT)
     } else {
         run_success(
@@ -124,38 +146,41 @@ fn send_return_raw() -> bool {
             &["key", "--clearmodifiers", "Return"],
             None,
             IPC_TIMEOUT,
-        )
+        ) || super::uinput::send_return()
     }
 }
 
 pub fn post_paste(pid: i32) -> Result<()> {
     ready_to_post(pid, true)?;
     let ok = if is_wayland() {
-        // Ctrl+V via wtype or ydotool (evdev 29=LCtrl, 47=V).
-        run_success(
-            "wtype",
-            &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
-            None,
-            IPC_TIMEOUT,
-        ) || run_success(
-            "ydotool",
-            &["key", "29:1", "47:1", "47:0", "29:0"],
-            None,
-            IPC_TIMEOUT,
-        )
+        // Native /dev/uinput works on GNOME/Mutter (RHEL 9) without extra
+        // tools; fall back to wtype (wlroots) or ydotool.
+        super::uinput::send_ctrl_v()
+            || run_success(
+                "wtype",
+                &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
+                None,
+                IPC_TIMEOUT,
+            )
+            || run_success(
+                "ydotool",
+                &["key", "29:1", "47:1", "47:0", "29:0"],
+                None,
+                IPC_TIMEOUT,
+            )
     } else {
         run_success(
             "xdotool",
             &["key", "--clearmodifiers", "ctrl+v"],
             None,
             IPC_TIMEOUT,
-        )
+        ) || super::uinput::send_ctrl_v()
     };
     if ok {
         Ok(())
     } else {
         Err(eyre!(
-            "could not send Ctrl+V (install `wtype` or `ydotool` on Wayland, or `xdotool` on X11)"
+            "could not send Ctrl+V (grant `/dev/uinput` access to the `input` group on Wayland/RHEL 9, or install `xdotool` on X11)"
         ))
     }
 }

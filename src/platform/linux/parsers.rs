@@ -278,11 +278,57 @@ pub fn parse_wlr_randr_monitors(output: &str) -> Vec<MonitorChoice> {
     monitors
 }
 
+/// Parses `org.gnome.Mutter.DisplayConfig.GetCurrentState` gdbus output
+/// (GNOME 40+ Wayland/X11, including RHEL 9) into `MonitorChoice` entries.
+pub fn parse_mutter_monitors(output: &str) -> Vec<MonitorChoice> {
+    let mut monitors = Vec::new();
+    // Monitor entries look like: `(('DP-1', 'DEL', 'DELL U2723QE', 'SERIAL'), ...)`
+    let bytes = output.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if bytes[i] == b'('
+            && bytes[i + 1] == b'('
+            && bytes[i + 2] == b'\''
+            && let Some(tuple_end) = output[i + 2..].find(')')
+        {
+            let tuple = &output[i + 2..i + 2 + tuple_end];
+            let fields: Vec<&str> = tuple
+                .split('\'')
+                .enumerate()
+                .filter_map(|(idx, part)| (idx % 2 == 1).then_some(part))
+                .collect();
+            if let Some(&connector) = fields.first()
+                && !connector.is_empty()
+                && connector.contains('-')
+                && !monitors
+                    .iter()
+                    .any(|m: &MonitorChoice| m.id == monitor_id_for_output(connector))
+            {
+                let product = fields.get(2).copied().unwrap_or("").trim();
+                let label = if !product.is_empty() && product != "unknown" {
+                    format!("{connector} — {product}")
+                } else {
+                    connector.to_owned()
+                };
+                monitors.push(MonitorChoice {
+                    id: monitor_id_for_output(connector),
+                    name: label,
+                });
+            }
+            i += 2 + tuple_end;
+            continue;
+        }
+        i += 1;
+    }
+    monitors
+}
+
 /// Whether an evdev device name belongs to a virtual injection daemon
-/// (`ydotool`, `uinput`) that should be ignored to avoid feedback loops.
+/// (`ydotool`, `dotool`, or Endu's own `/dev/uinput` keyboard) that should be
+/// ignored to avoid feedback loops.
 pub fn is_virtual_input_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.contains("ydotool") || lower.contains("dotool")
+    lower.contains("ydotool") || lower.contains("dotool") || lower.contains("endu virtual")
 }
 
 #[cfg(test)]
@@ -411,6 +457,14 @@ eDP-1 connected 1920x1080+1920+0 (normal) 309mm x 174mm";
         assert_eq!(wlr_monitors[1].name, "DP-2 — LG UltraFine");
 
         assert!(is_virtual_input_name("ydotoold virtual device"));
+        assert!(is_virtual_input_name("Endu Virtual Keyboard"));
         assert!(!is_virtual_input_name("AT Translated Set 2 keyboard"));
+
+        let mutter = "(uint32 1, [(('DP-1', 'DEL', 'DELL U2723QE', 'ABC'), []), (('eDP-1', 'BOE', 'unknown', '0x0'), [])], [], {})";
+        let mutter_monitors = parse_mutter_monitors(mutter);
+        assert_eq!(mutter_monitors.len(), 2);
+        assert_eq!(mutter_monitors[0].id, monitor_id_for_output("DP-1"));
+        assert_eq!(mutter_monitors[0].name, "DP-1 — DELL U2723QE");
+        assert_eq!(mutter_monitors[1].name, "eDP-1");
     }
 }

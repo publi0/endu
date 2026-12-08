@@ -108,6 +108,10 @@ fn read_proc_info(pid: i32) -> (u64, Option<PathBuf>, Option<String>) {
     (started, path, name)
 }
 
+/// Sentinel PID used on Wayland compositors (such as GNOME/Mutter on RHEL 9)
+/// that intentionally do not expose the active native Wayland client's PID.
+pub(crate) const WAYLAND_UNIDENTIFIED_PID: i32 = 0;
+
 impl Application {
     pub fn capture() -> Result<Self> {
         let pid = if is_wayland() {
@@ -116,6 +120,14 @@ impl Application {
             capture_x11_pid()
         };
         let Some(pid) = pid else {
+            if is_wayland() {
+                return Ok(Self {
+                    pid: WAYLAND_UNIDENTIFIED_PID,
+                    started: 0,
+                    path: None,
+                    name: None,
+                });
+            }
             bail!("could not determine the active Linux window");
         };
         let (started, path, name) = read_proc_info(pid);
@@ -133,6 +145,9 @@ impl Application {
 
     pub fn current_process_id(&self) -> Option<i32> {
         let current = Self::capture().ok()?;
+        if self.pid == WAYLAND_UNIDENTIFIED_PID {
+            return (current.pid == WAYLAND_UNIDENTIFIED_PID).then_some(WAYLAND_UNIDENTIFIED_PID);
+        }
         (current.pid == self.pid && current.started == self.started).then_some(self.pid)
     }
 

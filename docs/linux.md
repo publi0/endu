@@ -5,7 +5,63 @@ interface (with both X11 and Wayland backends enabled). Its pure modules
 (`keymap`, `key_events`, `parsers`) are tested in the macOS suite; native Linux
 runtime validation should be run on a Linux desktop (X11 or Wayland).
 
-## Build dependencies
+## RHEL 9.9 (and Rocky 9 / AlmaLinux 9)
+
+RHEL 9.9 ships GNOME 40 on Wayland by default with PipeWire/WirePlumber,
+systemd, GNOME Keyring (`libsecret`) and glibc 2.34.
+
+### 1. Build dependencies (RHEL 9.9)
+
+Enable CodeReady Linux Builder (CRB) for `-devel` packages, then install build
+dependencies:
+
+```sh
+sudo subscription-manager repos --enable codeready-builder-for-rhel-9-x86_64-rpms
+sudo dnf install gcc gcc-c++ pkgconf-pkg-config alsa-lib-devel \
+  libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
+  fontconfig-devel wayland-devel vulkan-loader-devel
+```
+
+Install Rust (if not already installed):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+### 2. Permissions for global shortcuts and Wayland paste (`/dev/input` + `/dev/uinput`)
+
+GNOME/Mutter on RHEL 9 does not implement `zwp_virtual_keyboard_v1` (so
+`wtype` does not work). Endu reads global shortcuts via `/dev/input/event*`
+and injects `Ctrl+V` / `Return` directly via `/dev/uinput` with no extra
+daemon required:
+
+```sh
+sudo usermod -aG input "$USER"
+sudo tee /etc/udev/rules.d/80-endu-input.rules <<'EOF'
+KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger /dev/uinput
+```
+
+Log out and back in so the `input` group applies to your session.
+
+### 3. Runtime utilities on RHEL 9.9
+
+- **Pre-installed on RHEL 9 Workstation**: `gdbus` (GNOME Mutter monitor
+  discovery and XDG portal appearance), `gsettings` (GNOME 40 `gtk-theme`
+  dark-mode detection and animations), `systemd-inhibit`, `wpctl` / `pactl`,
+  `notify-send` (`libnotify`), `secret-tool` (`libsecret`).
+- **Clipboard** (enable EPEL 9 for `wl-clipboard` on Wayland, or `xclip` on
+  XWayland/X11):
+  ```sh
+  sudo dnf install https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
+  sudo dnf install wl-clipboard xclip playerctl
+  ```
+- **X11 session (GNOME on Xorg)**: also install `xdotool`, `xprop`
+  (`xorg-x11-utils`) and `xrandr` (`xorg-x11-server-utils`).
+
+## Other distributions
 
 Ubuntu / Debian:
 
@@ -29,24 +85,6 @@ Arch Linux:
 sudo pacman -S base-devel pkgconf alsa-lib libxkbcommon libxkbcommon-x11 \
   libxcb fontconfig wayland vulkan-icd-loader
 ```
-
-## Runtime tools
-
-- **Global shortcuts (`evdev`)**: add your user to the `input` group so Endu
-  can read `/dev/input/event*` on both X11 and Wayland:
-  ```sh
-  sudo usermod -aG input "$USER"
-  ```
-  Log out and back in for the group change to take effect.
-- **Clipboard & paste**:
-  - X11: `xclip` (or `xsel`), `xdotool`, `xprop`, `xrandr`
-  - Wayland: `wl-clipboard` (`wl-copy`/`wl-paste`) and `wtype` (or `ydotool`)
-- **Optional integrations**:
-  - System keyring: `libsecret-tools` (`secret-tool`)
-  - Media pause/resume: `playerctl`
-  - Volume fade: `wpctl` (PipeWire/WirePlumber) or `pactl` (PulseAudio)
-  - Deferred paste notices: `libnotify-bin` (`notify-send`)
-  - Laptop lid notifications: `acpid` (`acpi_listen`)
 
 ## Build and test on Linux
 
@@ -78,8 +116,8 @@ root privileges.
 - Floating click-through dictation HUD and StatusNotifierItem system tray icon
   are not wired yet on Linux (they fall back cleanly without affecting
   dictation; deferred paste notices use `notify-send`).
-- Foreground window detection on Wayland currently supports Hyprland
-  (`hyprctl`) and Sway (`swaymsg`), falling back to XWayland/X11 (`xprop`)
-  elsewhere.
+- On GNOME Wayland (RHEL 9), Mutter does not expose the PID of native Wayland
+  windows; Endu falls back to allowing paste into the active Wayland window
+  while keeping per-process verification on X11, XWayland, Hyprland and Sway.
 - Global shortcut capture via `evdev` observes events without swallowing
   individual key presses (`Escape` / `Enter` suppression).

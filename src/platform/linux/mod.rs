@@ -21,6 +21,7 @@ pub mod paste_notice;
 pub mod permissions;
 pub mod recording_environment;
 pub mod text;
+mod uinput;
 pub mod update_check;
 mod util;
 
