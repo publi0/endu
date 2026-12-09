@@ -98,19 +98,48 @@ fn resolve_raw_proxy(raw: &str) -> ProxyChoice {
     }
 }
 
-/// On Linux, when no proxy environment variables are set (for example when Endu
-/// is launched from GNOME Activities rather than a shell), returns a `ureq`
-/// proxy resolved from GNOME GSettings (`manual` or `.pac` `auto`), with
-/// `no_proxy` preserving loopback, `NO_PROXY`, and GNOME `ignore-hosts`.
+/// The one proxy every `ureq` agent must use, built by Endu — never ureq's
+/// env default, which has no loopback bypass and would send a loopback
+/// base_url's key and audio to the corporate proxy in cleartext.
 ///
-/// When proxy env vars *are* set, returns `None` so `ureq`'s built-in env proxy
-/// (including `NO_PROXY` matching) stays active.
-pub(crate) fn ureq_fallback_proxy() -> Option<ureq::Proxy> {
-    if cfg!(test) || has_any_proxy_env() {
+/// Proxy env vars win (first parseable of `ALL_PROXY`, `HTTPS_PROXY`,
+/// `HTTP_PROXY`, case-insensitive, like ureq), always with loopback,
+/// `NO_PROXY`, and GNOME `ignore-hosts` preserved as `no_proxy`. On Linux
+/// without env vars (for example launched from GNOME Activities), GNOME
+/// GSettings (`manual` or `.pac` `auto`) is the fallback. `None` means
+/// explicitly direct.
+pub(crate) fn ureq_proxy() -> Option<ureq::Proxy> {
+    if cfg!(test) {
         return None;
     }
     if env_var_ci("NO_PROXY").is_some_and(|v| v.split(',').any(|e| e.trim() == "*")) {
         return None;
+    }
+    if has_any_proxy_env() {
+        let values: Vec<Option<String>> = [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ]
+        .into_iter()
+        .map(|name| std::env::var(name).ok())
+        .collect();
+        let env_no_proxy = env_var_ci("NO_PROXY");
+        #[cfg(target_os = "linux")]
+        let gnome_ignore = gsettings_get("org.gnome.system.proxy", "ignore-hosts");
+        #[cfg(not(target_os = "linux"))]
+        let gnome_ignore: Option<String> = None;
+        return ureq_proxy_from_values(
+            &values
+                .iter()
+                .map(|value| value.as_deref())
+                .collect::<Vec<_>>(),
+            env_no_proxy.as_deref(),
+            gnome_ignore.as_deref(),
+        );
     }
     #[cfg(target_os = "linux")]
     {
@@ -124,6 +153,20 @@ pub(crate) fn ureq_fallback_proxy() -> Option<ureq::Proxy> {
     }
 }
 
+/// First parseable proxy value wins, mirroring ureq's env order.
+pub(crate) fn ureq_proxy_from_values(
+    values: &[Option<&str>],
+    env_no_proxy: Option<&str>,
+    gnome_ignore_hosts: Option<&str>,
+) -> Option<ureq::Proxy> {
+    values
+        .iter()
+        .flatten()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .find_map(|raw| build_ureq_proxy_with_no_proxy(raw, env_no_proxy, gnome_ignore_hosts))
+}
+
 #[cfg(target_os = "linux")]
 fn build_ureq_proxy(raw: &str) -> Option<ureq::Proxy> {
     let env_no_proxy = env_var_ci("NO_PROXY");
@@ -131,7 +174,6 @@ fn build_ureq_proxy(raw: &str) -> Option<ureq::Proxy> {
     build_ureq_proxy_with_no_proxy(raw, env_no_proxy.as_deref(), gnome_ignore.as_deref())
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn build_ureq_proxy_with_no_proxy(
     raw: &str,
     env_no_proxy: Option<&str>,
@@ -147,6 +189,10 @@ fn build_ureq_proxy_with_no_proxy(
     let protocol = match parsed.scheme() {
         "http" => ureq::ProxyProtocol::Http,
         "https" => ureq::ProxyProtocol::Https,
+        "socks4" => ureq::ProxyProtocol::Socks4,
+        "socks4a" => ureq::ProxyProtocol::Socks4A,
+        "socks5" => ureq::ProxyProtocol::Socks5,
+        "socks5h" => ureq::ProxyProtocol::Socks5h,
         _ => return None,
     };
     // Preserve brackets on IPv6 hosts (`[::1]`) and percent-encoding on credentials
@@ -893,5 +939,31 @@ function FindProxyForURL(url,host){
 
         let ipv6_proxy = build_ureq_proxy_with_no_proxy("http://[::1]:8080", None, None);
         assert!(ipv6_proxy.is_some());
+    }
+
+    #[test]
+    fn env_proxy_selection_keeps_loopback_direct_and_supports_socks() {
+        let proxy = ureq_proxy_from_values(&[Some("proxy.corp.local:8080")], None, None)
+            .expect("scheme-less env proxy builds");
+        let loopback: ureq::http::Uri = "http://127.0.0.1:8080/api/v1".parse().unwrap();
+        let remote: ureq::http::Uri = "https://api.openai.com/v1/audio".parse().unwrap();
+        assert!(proxy.is_no_proxy(&loopback));
+        assert!(!proxy.is_no_proxy(&remote));
+
+        let socks = ureq_proxy_from_values(&[Some("socks5://proxy.corp.local:1080")], None, None)
+            .expect("socks env proxy builds");
+        assert!(socks.is_no_proxy(&loopback));
+
+        assert!(ureq_proxy_from_values(&[None, Some("  ")], None, None).is_none());
+        let first = ureq_proxy_from_values(
+            &[
+                Some("http://first.corp:8080"),
+                Some("http://second.corp:8080"),
+            ],
+            None,
+            None,
+        )
+        .expect("first parseable env proxy wins");
+        assert_eq!(first.host(), "first.corp");
     }
 }

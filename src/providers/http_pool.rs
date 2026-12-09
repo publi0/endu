@@ -82,12 +82,11 @@ pub(crate) fn tls_config() -> ureq::tls::TlsConfig {
 pub(crate) fn configure_agent(
     builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-    let builder = builder.tls_config(tls_config());
-    if let Some(proxy) = super::proxy::ureq_fallback_proxy() {
-        builder.proxy(Some(proxy))
-    } else {
-        builder
-    }
+    // Always set the proxy explicitly (including `None` for direct) so
+    // ureq's env default — which has no loopback bypass — never applies.
+    builder
+        .tls_config(tls_config())
+        .proxy(super::proxy::ureq_proxy())
 }
 
 fn pool_agent() -> ureq::Agent {
