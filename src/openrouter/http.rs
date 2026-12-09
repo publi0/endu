@@ -78,13 +78,14 @@ fn request(url: &str, api_key: &str, body: Option<&str>, timeout: Duration) -> R
     }
     let timeout = timeout.max(Duration::from_secs(1));
     let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(10).min(timeout)))
-            .timeout_global(Some(timeout))
-            .tls_config(crate::providers::http_pool::tls_config())
-            .build(),
+        crate::providers::http_pool::configure_agent(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_connect(Some(Duration::from_secs(10).min(timeout)))
+                .timeout_global(Some(timeout)),
+        )
+        .build(),
     );
     let mut response = if let Some(body) = body {
         let mut req = agent

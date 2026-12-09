@@ -72,14 +72,29 @@ pub(crate) fn tls_config() -> ureq::tls::TlsConfig {
     }
 }
 
+/// Configures a `ureq` agent builder with OS native root CAs and, on Linux
+/// desktop launches without shell proxy env vars, GNOME's configured proxy
+/// (`manual` or `.pac` `auto`).
+pub(crate) fn configure_agent(
+    builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    let builder = builder.tls_config(tls_config());
+    if let Some(proxy) = super::proxy::ureq_fallback_proxy() {
+        builder.proxy(Some(proxy))
+    } else {
+        builder
+    }
+}
+
 fn pool_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_idle_age(POOL_IDLE)
-            .tls_config(tls_config())
-            .build(),
+        configure_agent(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .max_idle_age(POOL_IDLE),
+        )
+        .build(),
     )
 }
 

@@ -12,6 +12,7 @@ mod meta;
 mod model_notices;
 mod opus;
 pub mod pricing;
+pub(crate) mod proxy;
 pub use model_notices::model_notices;
 pub mod streaming;
 

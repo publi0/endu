@@ -163,8 +163,14 @@ Para trocar os atalhos depois ou desinstalar:
 >   Mutter bloqueia injeção de teclas sem `/dev/uinput`, o Endu copia a
 >   transcrição automaticamente para a área de transferência e avisa quando
 >   estiver pronta para `Ctrl+V`.
+> - **Proxy corporativo (`.pac` do GNOME, `HTTPS_PROXY`, Skyhigh / TLS inspection):**
+>   tanto uploads HTTPS quanto streaming ao vivo (`wss://` via `HTTP CONNECT`)
+>   respeitam `HTTPS_PROXY` / `NO_PROXY`, fazem fallback automático para a
+>   configuração do GNOME (manual ou `.pac`) quando aberto pelo menu de
+>   aplicativos, e confiam nas CAs do sistema (`/etc/pki/ca-trust`).
 > - Para reabrir os **Ajustes** após fechar a janela, basta clicar no **Endu**
->   novamente no menu de aplicativos.
+>   novamente no menu de aplicativos (para encerrar de fato, use `endu quit` ou
+>   clique direito → *Quit Endu*).
 >
 > Mais detalhes em [docs/linux.md](docs/linux.md).
 

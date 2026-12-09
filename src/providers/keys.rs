@@ -311,13 +311,14 @@ pub fn check_key(provider: Provider, config: &Config) -> Result<String> {
     openrouter::http::validate_url(endpoint)?;
     let key = api_key(provider, config)?;
     let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .https_only(true)
-            .timeout_global(Some(Duration::from_secs(15)))
-            .tls_config(super::http_pool::tls_config())
-            .build(),
+        super::http_pool::configure_agent(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .https_only(true)
+                .timeout_global(Some(Duration::from_secs(15))),
+        )
+        .build(),
     );
     let (name, value) = authorization(provider, &key);
     let response = agent.get(endpoint).header(name, value).call();

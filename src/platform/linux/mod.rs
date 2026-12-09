@@ -24,7 +24,7 @@ pub mod recording_environment;
 pub mod text;
 mod uinput;
 pub mod update_check;
-mod util;
+pub(crate) mod util;
 pub mod x11;
 
 pub use super::fallback::{dictation_hud, permission_guide, status_item};

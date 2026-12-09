@@ -1795,6 +1795,11 @@ impl Connection {
             .ok_or_else(|| failure("Invalid streaming endpoint."))?
             .to_owned();
         let port = url.port_or_known_default().unwrap_or(443);
+        let proxy = super::proxy::resolve_for_url(&url);
+        let (connect_host, connect_port) = match &proxy {
+            Some(proxy) => (proxy.host.clone(), proxy.port),
+            None => (host.clone(), port),
+        };
         // Resolver calls cannot block capture or the caller past its deadline,
         // and must not retain the SessionPermit if DNS stalls after cancellation.
         let dns_permit =
@@ -1803,7 +1808,7 @@ impl Connection {
         std::thread::spawn(move || {
             let _permit = dns_permit;
             let _ = tx.send(
-                (host.as_str(), port)
+                (connect_host.as_str(), connect_port)
                     .to_socket_addrs()
                     .map(interleave_address_families),
             );
@@ -1820,13 +1825,22 @@ impl Connection {
             }
         };
         let stream = connect_happy_eyeballs(&addresses, deadline, control, HAPPY_EYEBALLS_DELAY)?;
-        let stream = SocketIo {
+        let mut stream = SocketIo {
             tcp: stream,
             control: control.clone(),
             deadline,
             read_interval: Duration::from_secs(1),
             nonblocking: false,
         };
+        if let Some(proxy) = &proxy {
+            super::proxy::http_connect_tunnel(
+                &mut stream,
+                &host,
+                port,
+                proxy.auth_header.as_deref(),
+            )
+            .map_err(failure)?;
+        }
         let (mut socket, _) = tungstenite::client_tls_with_config(
             request,
             stream,

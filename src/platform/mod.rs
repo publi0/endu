@@ -47,6 +47,8 @@ mod windows_pure {
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+pub(crate) use linux::util;
+#[cfg(target_os = "linux")]
 pub use linux::{
     app, appearance, audio, clamshell, control_socket, credentials, dictation_hud, event_tap,
     foreground, hud_screen, input_state, keyboard, keycaps, login_item, paste, paste_notice,

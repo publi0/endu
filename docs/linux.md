@@ -50,6 +50,19 @@ workstation:
      in Endu Settings so transcripts stay on the clipboard ready for `Ctrl+V`
      (Mutter 40 blocks unprivileged synthetic keystrokes without `/dev/uinput`).
 
+4. **Corporate proxy, `.pac` autoconfig, and TLS inspection (e.g. Skyhigh Security)**:
+   - Both HTTPS uploads (`ureq`) and live WebSocket streaming (`tungstenite`
+     via `HTTP CONNECT`) trust the system CA bundle (`/etc/pki/ca-trust` /
+     `/etc/pki/tls/certs/ca-bundle.crt`) and honor `HTTPS_PROXY` / `HTTP_PROXY`
+     / `ALL_PROXY` / `NO_PROXY`.
+   - When launched from GNOME Activities without shell environment variables,
+     Endu automatically reads `org.gnome.system.proxy` (both `manual` and `auto`
+     `.pac` URLs, using `libproxy` if installed or fetching/parsing the `.pac`
+     file directly).
+   - If the corporate proxy blocks WebSockets (`wss://`) or requires
+     Kerberos/NTLM auth, configure a batch fallback model (or run a local auth
+     proxy on `127.0.0.1` / Skyhigh Client Proxy).
+
 ### 1. Build dependencies (RHEL 9.9)
 
 Enable CodeReady Linux Builder (CRB) for `-devel` packages, then install build
