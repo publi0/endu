@@ -149,10 +149,14 @@ impl Application {
     }
 
     pub fn current_process_id(&self) -> Option<i32> {
-        let current = Self::capture().ok()?;
+        // An unidentified Wayland destination can never be verified as the
+        // same application: two unknowns are not a match. Returning None
+        // defers output (and enables the copy fallback) instead of verifying
+        // PID 0 and then hard-failing in the platform paste.
         if self.pid == WAYLAND_UNIDENTIFIED_PID {
-            return (current.pid == WAYLAND_UNIDENTIFIED_PID).then_some(WAYLAND_UNIDENTIFIED_PID);
+            return None;
         }
+        let current = Self::capture().ok()?;
         (current.pid == self.pid && current.started == self.started).then_some(self.pid)
     }
 
@@ -237,5 +241,21 @@ impl Drop for ActivationObserver {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unidentified_wayland_destination_never_verifies_as_itself() {
+        let target = Application {
+            pid: WAYLAND_UNIDENTIFIED_PID,
+            started: 0,
+            path: None,
+            name: None,
+        };
+        assert_eq!(target.current_process_id(), None);
     }
 }

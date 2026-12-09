@@ -100,6 +100,7 @@ impl InputMonitor {
         match ready_rx.recv() {
             Ok(Ok(count)) => {
                 tracing::info!(devices = count, "Linux evdev input monitor started");
+                super::session_lock::watch(controls.clone());
                 if super::util::is_wayland() {
                     super::uinput::warm_up();
                 }

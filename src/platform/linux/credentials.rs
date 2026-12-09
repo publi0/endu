@@ -12,6 +12,13 @@ use super::parsers::{SecretSearchResult, parse_secret_search_items};
 use super::util::{IPC_TIMEOUT, run_output, run_status};
 use crate::openrouter::KEYCHAIN_SERVICE;
 
+/// Writes may make the Secret Service daemon show an unlock prompt (for
+/// example a login keyring left locked by autologin or a password change),
+/// so store/delete get human time to answer it instead of the 1.5s IPC
+/// bound used for non-interactive attribute lookups. Key operations run on
+/// a background thread, so this never freezes the interface.
+const KEYRING_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Outcome of reading one secret. Only `Found` ever involved decrypting it.
 pub enum SecretRead {
     Found(String),
@@ -130,7 +137,7 @@ pub fn store_secret(account: &str, secret: &str) -> Result<()> {
             account,
         ],
         Some(&bytes),
-        IPC_TIMEOUT,
+        KEYRING_WRITE_TIMEOUT,
     );
     wipe(&mut bytes);
     if !ok {
@@ -150,7 +157,7 @@ pub fn delete_secret(account: &str) -> Result<()> {
         "secret-tool",
         &["clear", "service", KEYCHAIN_SERVICE, "account", account],
         None,
-        IPC_TIMEOUT,
+        KEYRING_WRITE_TIMEOUT,
     ) {
         bail!("Could not remove the key from the system keyring.");
     }

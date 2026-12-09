@@ -19,6 +19,27 @@ pub fn parse_lid_closed(content: &str) -> Option<bool> {
     }
 }
 
+/// Parses `gdbus call ... Manager.GetSessionByPID` output, e.g.
+/// `(objectpath '/org/freedesktop/login1/session/_32',)`.
+pub fn parse_object_path(output: &str) -> Option<String> {
+    let start = output.find('\'')? + 1;
+    let rest = &output[start..];
+    let end = rest.find('\'')?;
+    let path = &rest[..end];
+    (path.starts_with('/') && path.len() > 1).then(|| path.to_owned())
+}
+
+/// Parses a `LockedHint` property reply such as `(<true>,)` / `(<false>,)`.
+pub fn parse_locked_hint(output: &str) -> Option<bool> {
+    if output.contains("true") {
+        Some(true)
+    } else if output.contains("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Classifies a Linux ALSA/PipeWire/PulseAudio capture device name.
 pub fn classify_audio_device(name: &str) -> InputTransport {
     let lower = name.to_ascii_lowercase();
@@ -369,6 +390,14 @@ mod tests {
 
     #[test]
     fn parses_acpi_lid_state() {
+        assert_eq!(
+            parse_object_path("(objectpath '/org/freedesktop/login1/session/_32',)"),
+            Some("/org/freedesktop/login1/session/_32".into())
+        );
+        assert_eq!(parse_object_path("()"), None);
+        assert_eq!(parse_locked_hint("(<true>,)"), Some(true));
+        assert_eq!(parse_locked_hint("(<false>,)"), Some(false));
+        assert_eq!(parse_locked_hint("error"), None);
         assert_eq!(parse_lid_closed("state:      closed\n"), Some(true));
         assert_eq!(parse_lid_closed("state:      open\n"), Some(false));
         assert_eq!(parse_lid_closed("invalid"), None);

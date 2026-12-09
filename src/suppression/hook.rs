@@ -31,6 +31,7 @@ pub(crate) const INPUT_QUEUE_CAPACITY: usize = 256;
 pub(crate) struct InputControls {
     escape_cancels: Arc<AtomicBool>,
     suspended: Arc<AtomicBool>,
+    session_locked: Arc<AtomicBool>,
     submit_guard_state: Arc<AtomicU64>,
 }
 
@@ -41,6 +42,17 @@ impl InputControls {
 
     pub(crate) fn set_suspended(&self, suspended: bool) {
         self.suspended.store(suspended, Ordering::Release);
+    }
+
+    /// Session lock (Linux lock screen): gestures never activate while the
+    /// workstation is locked, independent of the listener's own suspension.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_session_locked(&self, locked: bool) {
+        self.session_locked.store(locked, Ordering::Release);
+    }
+
+    pub(crate) fn is_gated(&self) -> bool {
+        self.suspended.load(Ordering::Acquire) || self.session_locked.load(Ordering::Acquire)
     }
 
     pub(crate) fn reset_submit_guard(&self, locked: bool) {
@@ -124,7 +136,7 @@ impl InputHook {
             self.lock_suppression().reset();
             return Verdict::Pass;
         }
-        if self.controls.suspended.load(Ordering::Acquire) {
+        if self.controls.is_gated() {
             self.lock_suppression().reset();
             let _ = self.send_with_submit(input, capture_at, None, interaction_revision, None);
             self.activity.observe(input, false);

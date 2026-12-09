@@ -21,6 +21,7 @@ pub mod paste;
 pub mod paste_notice;
 pub mod permissions;
 pub mod recording_environment;
+pub mod session_lock;
 pub mod status_item;
 pub mod text;
 mod tray_icon;
