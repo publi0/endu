@@ -3,8 +3,7 @@
 //! - A zero-root user on GNOME Wayland can bind a GNOME Custom Shortcut to
 //!   `endu toggle` or `endu cancel`.
 //! - Clicking the Endu launcher again after closing the Settings window
-//!   sends `show` to reopen/focus the running instance (since Linux has no
-//!   Dock or system tray).
+//!   sends `show` to reopen/focus the running instance.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -111,10 +110,12 @@ pub fn send_command(command: &str) -> Result<()> {
     let mut reply = [0u8; 16];
     let n = stream.read(&mut reply).unwrap_or(0);
     if !reply[..n].starts_with(b"ok") {
-        if matches!(command, "toggle" | "cancel") {
+        if command == "toggle" {
             notify_failure(
                 "Endu could not start dictation right now. Open Endu to check settings.",
             );
+        } else if command == "cancel" {
+            notify_failure("Endu has no dictation to cancel right now.");
         }
         bail!("Endu rejected command `{command}`");
     }
