@@ -1355,7 +1355,7 @@ impl AppWindow {
                             } else if recovered {
                                 t("Recovered text is saved locally until you delete it. The temporary audio has been removed.")
                             } else {
-                                t("Audio is saved on this Mac until recovery or deletion. Retry & copy uses your chosen model or current Models settings, saves the text here and copies it, without automatic paste.")
+                                t("Audio is saved on this computer until recovery or deletion. Retry & copy uses your chosen model or current Models settings, saves the text here and copies it, without automatic paste.")
                             }),
                     ),
             )

@@ -2234,19 +2234,19 @@ impl AppWindow {
                         .child(self.setting_row(
                             SettingControl::Language,
                             t("Language"),
-                            t("System follows your Mac's language"),
+                            t("System follows your system language"),
                             language_control,
                         ))
                         .child(self.setting_row(
                             SettingControl::Appearance,
                             t("Appearance"),
-                            t("System follows your Mac's light or dark mode"),
+                            t("System follows your system's light or dark mode"),
                             appearance_control,
                         ))
                         .child(
                             settings_row(
                                 t("Launch at login"),
-                                t("Start Endu when you sign in to your Mac"),
+                                t("Start Endu when you sign in"),
                                 launch_at_login_control,
                             )
                             .id("launch-at-login-setting")

@@ -109,8 +109,8 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Respondida pelo próximo modelo",
     ),
     (
-        "App and model preferences. Keys, API address, history and permissions stay on this Mac.",
-        "Preferências do app e dos modelos. Chaves, endereço da API, histórico e permissões ficam neste Mac.",
+        "App and model preferences. Keys, API address, history and permissions stay on this computer.",
+        "Preferências do app e dos modelos. Chaves, endereço da API, histórico e permissões ficam neste computador.",
     ),
     ("Appearance", "Aparência"),
     ("Application", "Aplicativo"),
@@ -136,8 +136,8 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "O áudio está só na memória porque não pôde ser salvo. Mantenha o Endu aberto e libere espaço em disco antes de tentar de novo.",
     ),
     (
-        "Audio is saved on this Mac until recovery or deletion. Retry & copy uses your current Models settings, saves the text here and copies it, without automatic paste.",
-        "O áudio fica salvo neste Mac até ser recuperado ou apagado. Tentar e copiar usa os ajustes atuais de Modelos, salva o texto aqui e o copia, sem colar automaticamente.",
+        "Audio is saved on this computer until recovery or deletion. Retry & copy uses your current Models settings, saves the text here and copies it, without automatic paste.",
+        "O áudio fica salvo neste computador até ser recuperado ou apagado. Tentar e copiar usa os ajustes atuais de Modelos, salva o texto aqui e o copia, sem colar automaticamente.",
     ),
     ("Audio recorded", "Áudio gravado"),
     ("Audio sent", "Áudio enviado"),
@@ -965,8 +965,8 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Indicação do idioma falado para este modelo",
     ),
     (
-        "Start Endu when you sign in to your Mac",
-        "Abrir o Endu ao iniciar sessão no Mac",
+        "Start Endu when you sign in",
+        "Abrir o Endu ao iniciar sessão",
     ),
     (
         "Start and stop dictation with this shortcut",
@@ -997,16 +997,16 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("Sun", "dom"),
     ("System", "Sistema"),
     (
-        "System follows your Mac's language",
-        "Sistema segue o idioma do seu Mac",
+        "System follows your system language",
+        "Sistema segue o idioma do seu sistema",
     ),
     (
-        "System follows your Mac's light or dark mode",
-        "Sistema segue o modo claro ou escuro do seu Mac",
+        "System follows your system's light or dark mode",
+        "Sistema segue o modo claro ou escuro do seu sistema",
     ),
     (
-        "System follows your Mac's light or dark mode.",
-        "Sistema segue o modo claro ou escuro do seu Mac.",
+        "System follows your system's light or dark mode.",
+        "Sistema segue o modo claro ou escuro do seu sistema.",
     ),
     ("Tap or hold", "Tocar/segurar"),
     (
@@ -1597,8 +1597,8 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "{count} gravações com falha para recuperar…",
     ),
     (
-        "Audio is saved on this Mac until recovery or deletion. Retry & copy uses your chosen model or current Models settings, saves the text here and copies it, without automatic paste.",
-        "O áudio fica salvo neste Mac até ser recuperado ou apagado. Tentar e copiar usa o modelo escolhido ou os ajustes atuais de Modelos, salva o texto aqui e o copia, sem colagem automática.",
+        "Audio is saved on this computer until recovery or deletion. Retry & copy uses your chosen model or current Models settings, saves the text here and copies it, without automatic paste.",
+        "O áudio fica salvo neste computador até ser recuperado ou apagado. Tentar e copiar usa o modelo escolhido ou os ajustes atuais de Modelos, salva o texto aqui e o copia, sem colagem automática.",
     ),
     (
         "Audio output is unavailable.",

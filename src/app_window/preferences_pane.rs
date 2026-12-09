@@ -269,7 +269,7 @@ impl AppWindow {
             );
         settings_panel().child(settings_row(
             t("Import / export"),
-            t("App and model preferences. Keys, API address, history and permissions stay on this Mac."),
+            t("App and model preferences. Keys, API address, history and permissions stay on this computer."),
             actions,
         ).border_b_0())
         .when_some(self.preference_transfer_error.clone(), |panel, error| panel.child(

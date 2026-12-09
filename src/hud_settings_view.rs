@@ -710,7 +710,7 @@ impl Render for HudSettingsView {
                     .child(self.row(
                         Section::Appearance,
                         t("Light or dark"),
-                        t("System follows your Mac's light or dark mode."),
+                        t("System follows your system's light or dark mode."),
                         appearance,
                     ))
                     .child(self.row(
