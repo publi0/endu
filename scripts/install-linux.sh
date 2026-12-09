@@ -85,7 +85,7 @@ cleanup() {
     rm -rf "$tmp_dir"
   fi
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 source_dir="$script_dir"
 if [ -n "$archive_path" ]; then
@@ -223,7 +223,7 @@ if [ -f "$helper_dir/setup-gnome-shortcuts.sh" ]; then
       set -- "$@" --cancel "$cancel_binding"
     fi
     if [ "$gnome_shortcuts_mode" = "auto" ]; then
-      sh "$@" || printf 'Note: could not configure GNOME shortcuts automatically; run %s later.\n' "$helper_dir/setup-gnome-shortcuts.sh" >&2
+      sh "$@" || printf 'Note: could not configure GNOME shortcuts automatically (dconf may be locked by policy).\n      You can still trigger dictation via right-click -> "Toggle Dictation" on the Endu launcher, or by running "%s" toggle.\n' "$target" >&2
     else
       sh "$@"
     fi
@@ -234,7 +234,7 @@ printf 'Installed %s (%s)\n' "$target" "$version_out"
 printf 'Application entry: %s\n' "$app_dir/endu.desktop"
 printf 'Uninstaller:       %s\n' "$helper_dir/uninstall-linux.sh"
 if command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -x endu >/dev/null 2>&1; then
-  printf 'Note: Endu is currently running; restart it to use the updated version.\n'
+  printf 'Note: Endu is currently running; run "%s" quit (or right-click -> Quit Endu) and reopen it to use the updated version.\n' "$target"
 fi
 case ":$PATH:" in
   *":$bin_dir:"*) ;;

@@ -12,6 +12,7 @@
 set -eu
 
 bin_path="${XDG_BIN_HOME:-$HOME/.local/bin}/endu"
+bin_explicit=0
 toggle_binding="<Super><Alt>space"
 cancel_binding="<Super><Alt>Escape"
 toggle_explicit=0
@@ -23,6 +24,7 @@ while [ "$#" -gt 0 ]; do
     --bin)
       shift
       bin_path="${1:?missing argument for --bin}"
+      bin_explicit=1
       ;;
     --toggle)
       shift
@@ -137,6 +139,16 @@ fi
 
 existing_toggle=$(gsettings get "${key_schema}:${toggle_path}" binding 2>/dev/null | sed "s/^'//; s/'$//" || true)
 existing_cancel=$(gsettings get "${key_schema}:${cancel_path}" binding 2>/dev/null | sed "s/^'//; s/'$//" || true)
+
+# Preserve a previously configured custom binary path (e.g. custom XDG_BIN_HOME)
+# when re-running the helper only to change --toggle / --cancel.
+if [ "$bin_explicit" -eq 0 ] && [ ! -x "$bin_path" ]; then
+  existing_cmd=$(gsettings get "${key_schema}:${toggle_path}" command 2>/dev/null | sed "s/^'//; s/'$//" || true)
+  existing_bin=$(printf '%s' "$existing_cmd" | sed -n 's/^"\(.*\)" toggle$/\1/p')
+  if [ -n "$existing_bin" ] && [ -x "$existing_bin" ]; then
+    bin_path="$existing_bin"
+  fi
+fi
 
 escaped_bin=$(printf '%s' "$bin_path" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
 

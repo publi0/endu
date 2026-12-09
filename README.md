@@ -136,9 +136,10 @@ baseline `glibc 2.34`) e instale em espaço de usuário — **sem `sudo`** e sem
 precisar instalar `xclip`, `wl-clipboard` ou `xdotool`:
 
 ```sh
-mkdir -p /tmp/endu-setup && cd /tmp/endu-setup
-tar -xzf ~/Downloads/Endu-<versão>-linux-x64.tar.gz
-sh install-linux.sh --autostart
+tmp=$(mktemp -d)
+tar -xzf ~/Downloads/Endu-<versão>-linux-x64.tar.gz -C "$tmp"
+sh "$tmp/install-linux.sh" --autostart
+rm -rf "$tmp"
 ```
 
 O instalador coloca o binário em `~/.local/bin/endu`, instala o ícone e o

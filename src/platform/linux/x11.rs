@@ -572,7 +572,14 @@ fn read_selection_text(
                             return None;
                         }
                         if prop.type_ == atoms.incr {
-                            return read_incr_property(conn, window, atoms, owned_text, deadline);
+                            return read_incr_property(
+                                conn,
+                                window,
+                                notify.property,
+                                atoms,
+                                owned_text,
+                                deadline,
+                            );
                         }
                         return String::from_utf8(prop.value).ok();
                     }
@@ -607,6 +614,7 @@ fn read_selection_text(
 fn read_incr_property(
     conn: &RustConnection,
     window: Window,
+    property: Atom,
     atoms: &ClipboardAtoms,
     owned_text: &mut Option<String>,
     deadline: Instant,
@@ -619,14 +627,14 @@ fn read_incr_property(
             match event {
                 Event::PropertyNotify(prop_ev)
                     if prop_ev.window == window
-                        && prop_ev.atom == atoms.property
+                        && prop_ev.atom == property
                         && prop_ev.state == xproto::Property::NEW_VALUE =>
                 {
                     let chunk = conn
                         .get_property(
                             true,
                             window,
-                            atoms.property,
+                            property,
                             AtomEnum::ANY,
                             0,
                             MAX_CLIPBOARD_WORDS,
@@ -663,6 +671,9 @@ fn read_incr_property(
         if ready < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             return None;
         }
+        if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            return None;
+        }
     }
 }
 
@@ -691,16 +702,24 @@ impl XInput2Monitor {
         if version.major_version < 2 || (version.major_version == 2 && version.minor_version < 1) {
             return None;
         }
-        let mask = xinput::EventMask {
-            deviceid: XI_ALL_MASTER_DEVICES,
-            mask: vec![
-                XIEventMask::RAW_KEY_PRESS
-                    | XIEventMask::RAW_KEY_RELEASE
-                    | XIEventMask::RAW_BUTTON_PRESS
-                    | XIEventMask::HIERARCHY,
-            ],
-        };
-        conn.xinput_xi_select_events(root, &[mask])
+        // Per the XInput2 protocol (`ProcXISelectEvents`), `XI_HierarchyChanged`
+        // may ONLY be selected on `XIAllDevices` (0); selecting it on
+        // `XIAllMasterDevices` (1) fails with `BadValue` on Xorg.
+        let masks = [
+            xinput::EventMask {
+                deviceid: XI_ALL_MASTER_DEVICES,
+                mask: vec![
+                    XIEventMask::RAW_KEY_PRESS
+                        | XIEventMask::RAW_KEY_RELEASE
+                        | XIEventMask::RAW_BUTTON_PRESS,
+                ],
+            },
+            xinput::EventMask {
+                deviceid: XI_ALL_DEVICES,
+                mask: vec![XIEventMask::HIERARCHY],
+            },
+        ];
+        conn.xinput_xi_select_events(root, &masks)
             .ok()?
             .check()
             .ok()?;

@@ -125,9 +125,18 @@ impl HttpPool {
         wall: SystemTime,
         now: Instant,
     ) -> Checkout {
+        let stale_generation = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            pool_suspect(state.last_use, wall, now).then_some(state.generation)
+        };
+        // Build any replacement agent outside `self.state` so a slow Linux
+        // GNOME/PAC proxy probe during prewarm never blocks dictation uploads.
+        let replacement = stale_generation.map(|_| pool_agent());
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if pool_suspect(state.last_use, wall, now) {
-            state.agent = pool_agent();
+        if let (Some(stale_gen), Some(fresh_agent)) = (stale_generation, replacement)
+            && state.generation == stale_gen
+        {
+            state.agent = fresh_agent;
             state.generation = state.generation.wrapping_add(1);
             state.last_use = None;
             state.pooled.clear();

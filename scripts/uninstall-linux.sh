@@ -30,8 +30,14 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+if [ -x "$bin_dir/endu" ]; then
+  "$bin_dir/endu" quit >/dev/null 2>&1 || true
+fi
 if command -v pkill >/dev/null 2>&1; then
   pkill -u "$(id -u)" -x endu 2>/dev/null || true
+fi
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+  rm -f "$XDG_RUNTIME_DIR/endu-control.sock"
 fi
 
 shortcuts_helper=""

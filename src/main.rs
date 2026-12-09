@@ -150,12 +150,22 @@ enum AppPreviewTarget {
 fn main() -> Result<()> {
     platform::app::attach_parent_console();
     color_eyre::install()?;
-    let log_dir = app_paths::init_process_logging(&SHUTDOWN)?;
-    let event_path = log_dir.join("live.ndjson");
     let command = Cli::parse().command.unwrap_or(Command::App {
         device: None,
         preview_dictation: false,
     });
+    // Handle lightweight Linux control-socket commands before initializing
+    // file logging so shortcut invocations (`endu toggle`) never rotate
+    // `process.log` out from under the running daemon.
+    #[cfg(target_os = "linux")]
+    match command {
+        Command::Toggle => return platform::control_socket::send_command("toggle"),
+        Command::Cancel => return platform::control_socket::send_command("cancel"),
+        Command::Quit => return platform::control_socket::send_command("quit"),
+        _ => {}
+    }
+    let log_dir = app_paths::init_process_logging(&SHUTDOWN)?;
+    let event_path = log_dir.join("live.ndjson");
     match command {
         Command::ValidateVocabulary => {
             let config = openrouter::load_config()?;
@@ -165,11 +175,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(target_os = "linux")]
-        Command::Toggle => platform::control_socket::send_command("toggle"),
-        #[cfg(target_os = "linux")]
-        Command::Cancel => platform::control_socket::send_command("cancel"),
-        #[cfg(target_os = "linux")]
-        Command::Quit => platform::control_socket::send_command("quit"),
+        Command::Toggle | Command::Cancel | Command::Quit => unreachable!(),
         Command::App {
             device,
             preview_dictation,

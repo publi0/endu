@@ -17,12 +17,14 @@ workstation:
 
 1. **Install without root (one command)**: download
    `Endu-<version>-linux-x64.tar.gz` from GitHub Releases (built on EL9 /
-   glibc 2.34), extract it, and run:
+   glibc 2.34), extract it into a private temporary directory, and run:
    ```sh
-   tar -xzf Endu-<version>-linux-x64.tar.gz
-   sh install-linux.sh --autostart
+   tmp=$(mktemp -d)
+   tar -xzf Endu-<version>-linux-x64.tar.gz -C "$tmp"
+   sh "$tmp/install-linux.sh" --autostart
+   rm -rf "$tmp"
    ```
-   Using `sh install-linux.sh` works even when `/tmp` is mounted `noexec`.
+   Using `sh "$tmp/install-linux.sh"` works even when `/tmp` is mounted `noexec`.
    This installs `~/.local/bin/endu`, the SVG app icon, the desktop launcher
    (`~/.local/share/applications/endu.desktop`, with Toggle/Cancel/Quit actions),
    Launch at Login (`~/.config/autostart/endu.desktop`), and automatically
@@ -31,6 +33,9 @@ workstation:
    Customize shortcuts anytime with
    `~/.local/share/endu/setup-gnome-shortcuts.sh --toggle "<Super>d"`
    or remove everything cleanly with `~/.local/share/endu/uninstall-linux.sh`.
+   If corporate dconf policy locks GNOME custom shortcuts, you can still trigger
+   dictation via right-click → *Toggle Dictation* on the Endu launcher or by
+   running `endu toggle` from a terminal.
    Note: if corporate `fapolicyd` blocks unsigned binaries in `$HOME`, an admin
    trust rule is required (or set `XDG_BIN_HOME` to an allowlisted directory).
 2. **Zero external clipboard or X11 tools needed**: Endu uses an in-process
@@ -42,13 +47,17 @@ workstation:
      the gear menu on the login screen. Global tap/hold shortcuts (XInput2),
      clipboard, and automatic `Ctrl+V` / `Return` paste (XTEST) all work
      out-of-the-box with zero root and zero extra packages.
-   - **GNOME 40 on Wayland (without admin)**: bind a user-level GNOME Custom
-     Shortcut (*Settings → Keyboard → View and Customize Shortcuts → Custom
-     Shortcuts*) to `~/.local/bin/endu toggle` (and optionally `~/.local/bin/endu
-     cancel`). Pressing the shortcut toggles locked recording over an owner-only
-     socket in `$XDG_RUNTIME_DIR`. Enable *Copy to clipboard on paste failure*
-     in Endu Settings so transcripts stay on the clipboard ready for `Ctrl+V`
-     (Mutter 40 blocks unprivileged synthetic keystrokes without `/dev/uinput`).
+   - **GNOME 40 on Wayland (without admin)**: `install-linux.sh` registers
+     `<Super><Alt>space` (`endu toggle`) and `<Super><Alt>Escape` (`endu cancel`)
+     automatically (when dconf is writable). Pressing the shortcut toggles locked
+     recording over an owner-only socket in `$XDG_RUNTIME_DIR`. Because Mutter 40
+     blocks unprivileged synthetic keystrokes without `/dev/uinput`, Endu
+     automatically leaves the transcript on the clipboard ready for `Ctrl+V`
+     (and keeps it under Recovered recordings in History until pasted or
+     deleted).
+   - **Window lifetime**: closing the Settings window keeps Endu running in the
+     background so shortcuts stay active. Click Endu in Activities to reopen
+     Settings, or run `endu quit` (or right-click → *Quit Endu*) to exit.
 
 4. **Corporate proxy, `.pac` autoconfig, and TLS inspection (e.g. Skyhigh Security)**:
    - Both HTTPS uploads (`ureq`) and live WebSocket streaming (`tungstenite`
@@ -119,14 +128,14 @@ Log out and back in so the `input` group applies to your session.
   animations), `systemd-inhibit`, `wpctl` / `pactl`, `notify-send` (`libnotify`),
   `secret-tool` (`libsecret`), and Vulkan runtime (`vulkan-loader`,
   `mesa-vulkan-drivers` — install these explicitly on minimal/VM setups).
-- **Clipboard** (enable EPEL 9 for `wl-clipboard` on Wayland, or `xclip` on
-  XWayland/X11 — on GNOME 40, `xclip` avoids `wl-copy` window focus flashes):
+- **Optional fallback utilities** (not required — Endu's in-process `x11rb`
+  backend handles clipboard, XInput2 hotkeys, and XTEST paste without them;
+  install only if you want media pause via `playerctl`, native Wayland
+  `wl-clipboard`, or legacy CLI fallbacks):
   ```sh
   sudo dnf install https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
-  sudo dnf install wl-clipboard xclip playerctl
+  sudo dnf install playerctl wl-clipboard xclip xdotool
   ```
-- **X11 session (GNOME on Xorg)**: also install `xdotool` (EPEL) and
-  `/usr/bin/xprop` `/usr/bin/xrandr`.
 
 ## Other distributions
 
@@ -170,7 +179,7 @@ Logs: `${XDG_DATA_HOME:-~/.local/share}/hex-openrouter/logs/process.log` and
 
 ```sh
 scripts/package-linux.sh
-# target/app/Endu-<version>-linux-x64.tar.gz (endu and install-linux.sh)
+# target/app/Endu-<version>-linux-x64.tar.gz (endu, endu.svg, install/shortcut/uninstall scripts)
 scripts/install-linux.sh target/app/Endu-<version>-linux-x64.tar.gz
 ```
 

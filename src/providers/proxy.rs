@@ -45,30 +45,57 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Outcome of resolving a streaming proxy for a target URL.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ProxyChoice {
+    /// Target should be dialed directly (no proxy configured, loopback, or
+    /// matched by `NO_PROXY`).
+    Direct,
+    /// Target must be tunneled via HTTP `CONNECT` through this proxy.
+    Proxy(ResolvedProxy),
+    /// A proxy is configured for this target, but uses a scheme (`https://`,
+    /// `socks5://`, etc.) that the cleartext HTTP `CONNECT` tunnel does not
+    /// support. Live streaming fails fast so batch upload (which supports
+    /// `https://` proxies via `ureq`) can take over without bypassing egress
+    /// policy.
+    Unsupported(&'static str),
+}
+
 /// Resolves a cleartext HTTP `CONNECT` proxy for `target`, honoring `NO_PROXY`
 /// and skipping loopback targets. Used by live WebSocket streaming.
-pub(crate) fn resolve_for_url(target: &Url) -> Option<ResolvedProxy> {
+pub(crate) fn resolve_for_url(target: &Url) -> ProxyChoice {
     if cfg!(test) {
-        return None;
+        return ProxyChoice::Direct;
     }
-    let host = target.host_str()?;
+    let Some(host) = target.host_str() else {
+        return ProxyChoice::Direct;
+    };
     if is_loopback_host(host) {
-        return None;
+        return ProxyChoice::Direct;
     }
     let port = target.port_or_known_default().unwrap_or(443);
     if let Some(no_proxy) = env_var_ci("NO_PROXY")
         && host_matches_no_proxy(host, port, &no_proxy)
     {
-        return None;
+        return ProxyChoice::Direct;
     }
     if let Some(raw) = env_proxy_for_scheme(target.scheme()) {
-        return parse_proxy_url(&raw);
+        return resolve_raw_proxy(&raw);
     }
     #[cfg(target_os = "linux")]
     if let Some(raw) = resolve_gnome_proxy(target) {
-        return parse_proxy_url(&raw);
+        return resolve_raw_proxy(&raw);
     }
-    None
+    ProxyChoice::Direct
+}
+
+fn resolve_raw_proxy(raw: &str) -> ProxyChoice {
+    match parse_proxy_url(raw) {
+        Some(proxy) => ProxyChoice::Proxy(proxy),
+        None => ProxyChoice::Unsupported(
+            "Corporate proxy uses a scheme unsupported for live WebSocket tunneling.",
+        ),
+    }
 }
 
 /// On Linux, when no proxy environment variables are set (for example when Endu
@@ -322,11 +349,16 @@ pub(crate) fn host_matches_no_proxy(host: &str, port: u16, no_proxy: &str) -> bo
     false
 }
 
-/// Extracts the first `PROXY host:port` or `HTTPS host:port` directive from a
-/// PAC (`proxy.pac`) script body.
+/// Extracts the default `PROXY host:port` or `HTTPS host:port` directive from a
+/// PAC (`proxy.pac`) script body, stripping JS `//` and `/* ... */` comments
+/// outside string literals and preferring the last matching directive (which in
+/// corporate PAC scripts is typically the default catch-all after intranet
+/// branches).
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_pac_proxy(pac_body: &str) -> Option<String> {
-    for line in pac_body.lines() {
+    let stripped = strip_js_comments(pac_body);
+    let mut last_match = None;
+    for line in stripped.lines() {
         for quote in ['"', '\''] {
             let mut rest = line;
             while let Some(start) = rest.find(quote) {
@@ -336,13 +368,60 @@ pub(crate) fn parse_pac_proxy(pac_body: &str) -> Option<String> {
                 };
                 let literal = &after[..end];
                 if let Some(proxy) = parse_pac_return_string(literal) {
-                    return Some(proxy);
+                    last_match = Some(proxy);
                 }
                 rest = &after[end + 1..];
             }
         }
     }
-    None
+    last_match
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn strip_js_comments(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            out.push(b as char);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                out.push(bytes[i] as char);
+            } else if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            out.push(b as char);
+            i += 1;
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            // Preserve valid UTF-8 characters cleanly.
+            let ch = input[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -431,15 +510,25 @@ pub(crate) fn http_connect_tunnel<S: Read + Write>(
 }
 
 pub(crate) fn parse_connect_status(response: &[u8]) -> Result<(), &'static str> {
-    let text = std::str::from_utf8(response).map_err(|_| "Invalid proxy CONNECT response.")?;
-    let status_line = text.lines().next().ok_or("Empty proxy CONNECT response.")?;
-    let mut parts = status_line.split_whitespace();
-    let version = parts.next().unwrap_or("");
+    let first_line = response
+        .split(|&b| b == b'\n')
+        .next()
+        .unwrap_or(&[])
+        .strip_suffix(b"\r")
+        .unwrap_or_else(|| response.split(|&b| b == b'\n').next().unwrap_or(&[]));
+    if first_line.is_empty() {
+        return Err("Empty proxy CONNECT response.");
+    }
+    let mut parts = first_line
+        .split(|&b| b == b' ' || b == b'\t')
+        .filter(|s| !s.is_empty());
+    let version = parts.next().unwrap_or(&[]);
     let code = parts
         .next()
+        .and_then(|s| std::str::from_utf8(s).ok())
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(0);
-    if !version.starts_with("HTTP/1.") {
+    if !version.starts_with(b"HTTP/1.") {
         return Err("Unexpected proxy HTTP CONNECT response.");
     }
     if (200..300).contains(&code) {
@@ -659,7 +748,14 @@ mod tests {
 
     #[test]
     fn parses_corporate_and_skyhigh_pac_files() {
-        let pac = r#"function FindProxyForURL(url,host){if(shExpMatch(url,"http://intranet/*"))return "DIRECT";return "PROXY gate.skyhigh.cloud:8080; DIRECT";}"#;
+        let pac = r#"
+// Example: return "PROXY commented.example:8080";
+/* Block comment: "PROXY ignored.example:3128" */
+function FindProxyForURL(url,host){
+    if(shExpMatch(url,"http://intranet/*")) return "PROXY internal.corp:8080";
+    return "PROXY gate.skyhigh.cloud:8080; DIRECT";
+}
+"#;
         assert_eq!(
             parse_pac_proxy(pac).as_deref(),
             Some("http://gate.skyhigh.cloud:8080")
@@ -668,6 +764,22 @@ mod tests {
             parse_pac_proxy("function FindProxyForURL() { return 'DIRECT'; }"),
             None
         );
+    }
+
+    #[test]
+    fn resolve_raw_proxy_fails_closed_for_unsupported_schemes() {
+        assert!(matches!(
+            resolve_raw_proxy("http://proxy.corp:8080"),
+            ProxyChoice::Proxy(_)
+        ));
+        assert!(matches!(
+            resolve_raw_proxy("https://proxy.corp:8443"),
+            ProxyChoice::Unsupported(_)
+        ));
+        assert!(matches!(
+            resolve_raw_proxy("socks5://127.0.0.1:1080"),
+            ProxyChoice::Unsupported(_)
+        ));
     }
 
     #[test]
@@ -719,6 +831,10 @@ mod tests {
     fn validates_http_connect_status_lines() {
         assert!(parse_connect_status(b"HTTP/1.1 200 Connection established\r\n\r\n").is_ok());
         assert!(parse_connect_status(b"HTTP/1.0 200 OK\r\n\r\n").is_ok());
+        // Non-UTF-8 (Latin-1) reason phrase or proxy header must still succeed on 200.
+        assert!(
+            parse_connect_status(b"HTTP/1.1 200 Conex\xe3o OK\r\nX-Note: \xff\r\n\r\n").is_ok()
+        );
         assert!(
             parse_connect_status(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").is_err()
         );

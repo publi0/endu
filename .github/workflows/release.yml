@@ -122,7 +122,7 @@ jobs:
         run: dnf install -y git
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: refs/tags/v${{ needs.plan.outputs.version }}
           fetch-depth: 1
       - name: Check whether Linux release asset already exists
         id: check

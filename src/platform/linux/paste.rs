@@ -190,9 +190,9 @@ fn verify_foreground(pid: i32) -> Result<()> {
 }
 
 /// Whether this Linux session can inject synthetic `Ctrl+V` keystrokes.
-/// Returns `false` on zero-root GNOME Wayland without `/dev/uinput`, `wtype`,
-/// or `ydotool`, so the pipeline leaves the transcript on the clipboard with a
-/// ready-to-paste notice instead of erasing it after a failed paste.
+/// Returns `false` on zero-root GNOME Wayland without `/dev/uinput` or a live
+/// `ydotoold` daemon, so the pipeline leaves the transcript on the clipboard
+/// with a ready-to-paste notice instead of erasing it after a failed paste.
 pub fn can_inject() -> bool {
     if !is_wayland() {
         return true;
@@ -204,7 +204,34 @@ pub fn can_inject() -> bool {
     {
         return true;
     }
-    command_in_path("wtype") || command_in_path("ydotool")
+    // GNOME Mutter does not implement `zwp_virtual_keyboard_v1`, so `wtype`
+    // always fails on GNOME Wayland even when installed in PATH.
+    if !is_gnome_desktop() && command_in_path("wtype") {
+        return true;
+    }
+    command_in_path("ydotool") && ydotoold_socket_exists()
+}
+
+fn is_gnome_desktop() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|v| v.to_ascii_uppercase().contains("GNOME"))
+        .unwrap_or(false)
+}
+
+fn ydotoold_socket_exists() -> bool {
+    if let Some(path) = std::env::var_os("YDOTOOL_SOCKET")
+        && std::path::Path::new(&path).exists()
+    {
+        return true;
+    }
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
+        && std::path::Path::new(&runtime)
+            .join(".ydotool_socket")
+            .exists()
+    {
+        return true;
+    }
+    std::path::Path::new("/tmp/.ydotool_socket").exists()
 }
 
 fn command_in_path(name: &str) -> bool {

@@ -1795,7 +1795,11 @@ impl Connection {
             .ok_or_else(|| failure("Invalid streaming endpoint."))?
             .to_owned();
         let port = url.port_or_known_default().unwrap_or(443);
-        let proxy = super::proxy::resolve_for_url(&url);
+        let proxy = match super::proxy::resolve_for_url(&url) {
+            super::proxy::ProxyChoice::Direct => None,
+            super::proxy::ProxyChoice::Proxy(proxy) => Some(proxy),
+            super::proxy::ProxyChoice::Unsupported(msg) => return Err(failure(msg)),
+        };
         let (connect_host, connect_port) = match &proxy {
             Some(proxy) => (proxy.host.clone(), proxy.port),
             None => (host.clone(), port),
@@ -1841,7 +1845,7 @@ impl Connection {
             )
             .map_err(failure)?;
         }
-        let (mut socket, _) = tungstenite::client_tls_with_config(
+        let mut handshake = tungstenite::client_tls_with_config(
             request,
             stream,
             Some(
@@ -1850,17 +1854,30 @@ impl Connection {
                     .max_frame_size(Some(MAX_TEXT)),
             ),
             None,
-        )
-        .map_err(|error| {
-            handshake_failure(
-                error,
-                if query_keywords(model.provider) {
-                    keywords.len()
-                } else {
-                    0
-                },
-            )
-        })?;
+        );
+        // `SocketIo` uses a 1 s `SO_RCVTIMEO` slice so cancellation is prompt,
+        // which returns `ErrorKind::WouldBlock` on Unix and surfaces as
+        // `HandshakeError::Interrupted`. Resume until the handshake finishes or
+        // `SocketIo` enforces `deadline` (`TimedOut`) / cancellation.
+        let (mut socket, _) = loop {
+            match handshake {
+                Ok(pair) => break pair,
+                Err(tungstenite::HandshakeError::Interrupted(mid)) => {
+                    control.check(deadline)?;
+                    handshake = mid.handshake();
+                }
+                Err(error) => {
+                    return Err(handshake_failure(
+                        error,
+                        if query_keywords(model.provider) {
+                            keywords.len()
+                        } else {
+                            0
+                        },
+                    ));
+                }
+            }
+        };
         if query_keywords(model.provider) {
             control
                 .sent_keyword_count
