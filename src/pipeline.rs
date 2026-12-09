@@ -138,13 +138,13 @@ impl TranscriptionQueue {
         }
     }
 
-    fn try_push(&self, job: TranscriptionJob) -> Result<(), (TranscriptionJob, &'static str)> {
+    fn try_push(&self, job: TranscriptionJob) -> Result<(), (Box<TranscriptionJob>, &'static str)> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.1 {
-            return Err((job, "dictation worker is unavailable"));
+            return Err((Box::new(job), "dictation worker is unavailable"));
         }
         if guard.0.len() >= TRANSCRIPTION_QUEUE_CAPACITY {
-            return Err((job, "dictation queue is full"));
+            return Err((Box::new(job), "dictation queue is full"));
         }
         guard.0.push_back(job);
         self.available.notify_one();
