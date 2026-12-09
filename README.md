@@ -145,6 +145,10 @@ mesmo com `/tmp` montado como `noexec`):
     | head -n 1)
   [ -n "$url" ] || { echo "Pacote Linux não encontrado na última release." >&2; exit 1; }
   curl -fsSL "$url" -o "$tmp/endu.tar.gz"
+  curl -fsSL "$url.sha256" -o "$tmp/endu.tar.gz.sha256"
+  expected=$(awk '{print $1}' "$tmp/endu.tar.gz.sha256")
+  actual=$(sha256sum "$tmp/endu.tar.gz" | awk '{print $1}')
+  [ "$expected" = "$actual" ] || { echo "Checksum do pacote Linux não confere; abortando." >&2; exit 1; }
   tar -xzf "$tmp/endu.tar.gz" -C "$tmp"
   sh "$tmp/install-linux.sh" --autostart
 )

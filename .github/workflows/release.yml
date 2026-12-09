@@ -102,9 +102,11 @@ jobs:
           HEX_SIGNING_P12_BASE64: ${{ secrets.HEX_SIGNING_P12_BASE64 }}
           HEX_SIGNING_P12_PASSWORD: ${{ secrets.HEX_SIGNING_P12_PASSWORD }}
         run: python3 scripts/code_signing.py
-      - name: Publish and update Homebrew
+      - name: Publish draft with the macOS archive
         if: steps.plan.outputs.skip != 'true'
-        run: python3 scripts/release.py publish
+        # The release stays a draft until the finalize job, so `latest`
+        # never points at a release missing the Linux assets.
+        run: python3 scripts/release.py publish --keep-draft
 
   release-linux:
     needs: [plan, release]
@@ -148,8 +150,13 @@ jobs:
           except urllib.error.HTTPError as exc:
               raise SystemExit(f"Release v{version} not found: HTTP {exc.code}")
 
-          matching = [a for a in release.get("assets", []) if a.get("name") == asset_name]
-          complete = any(a.get("state") == "uploaded" and a.get("size", 0) > 0 for a in matching)
+          wanted = [asset_name, asset_name + ".sha256"]
+          matching = [a for a in release.get("assets", []) if a.get("name") in wanted]
+          complete = all(
+              any(a.get("name") == name and a.get("state") == "uploaded" and a.get("size", 0) > 0
+                  for a in matching)
+              for name in wanted
+          )
           if not complete:
               for incomplete in matching:
                   del_req = urllib.request.Request(
@@ -193,23 +200,46 @@ jobs:
           version = os.environ["VERSION"]
           token = os.environ["GH_TOKEN"]
           asset_name = f"Endu-{version}-linux-x64.tar.gz"
-          asset_path = os.path.join("target", "app", asset_name)
-          with open(asset_path, "rb") as fh:
-              data = fh.read()
-          url = f"{os.environ['UPLOAD_URL']}?name={urllib.parse.quote(asset_name)}"
-          req = urllib.request.Request(
-              url,
-              data=data,
-              method="POST",
-              headers={
-                  "Authorization": f"Bearer {token}",
-                  "Accept": "application/vnd.github+json",
-                  "Content-Type": "application/gzip",
-                  "Content-Length": str(len(data)),
-              },
-          )
-          with urllib.request.urlopen(req, timeout=300) as resp:
-              if resp.status != 201:
-                  raise SystemExit(f"Unexpected upload status: {resp.status}")
-          print(f"Uploaded {asset_name} ({len(data)} bytes)")
+          for name, content_type in (
+              (asset_name, "application/gzip"),
+              (asset_name + ".sha256", "text/plain"),
+          ):
+              asset_path = os.path.join("target", "app", name)
+              with open(asset_path, "rb") as fh:
+                  data = fh.read()
+              url = f"{os.environ['UPLOAD_URL']}?name={urllib.parse.quote(name)}"
+              req = urllib.request.Request(
+                  url,
+                  data=data,
+                  method="POST",
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": content_type,
+                      "Content-Length": str(len(data)),
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=300) as resp:
+                  if resp.status != 201:
+                      raise SystemExit(f"Unexpected upload status: {resp.status}")
+              print(f"Uploaded {name} ({len(data)} bytes)")
           PY
+
+  finalize:
+    needs: [plan, release, release-linux]
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Publish the complete release and update Homebrew
+        run: python3 scripts/release.py finalize

@@ -28,6 +28,10 @@ workstation:
        | head -n 1)
      [ -n "$url" ] || { echo "Linux release asset not found." >&2; exit 1; }
      curl -fsSL "$url" -o "$tmp/endu.tar.gz"
+     curl -fsSL "$url.sha256" -o "$tmp/endu.tar.gz.sha256"
+     expected=$(awk '{print $1}' "$tmp/endu.tar.gz.sha256")
+     actual=$(sha256sum "$tmp/endu.tar.gz" | awk '{print $1}')
+     [ "$expected" = "$actual" ] || { echo "Linux package checksum mismatch; aborting." >&2; exit 1; }
      tar -xzf "$tmp/endu.tar.gz" -C "$tmp"
      sh "$tmp/install-linux.sh" --autostart
    )

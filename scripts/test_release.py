@@ -147,6 +147,28 @@ class ReleaseTests(unittest.TestCase):
         run("git", "commit", "-m", "concurrent change", cwd=other)
         run("git", "push", "origin", "main", cwd=other)
 
+    def test_keep_draft_then_finalize_requires_linux_assets(self):
+        publisher = self.publisher()
+        publisher.publish(keep_draft=True)
+        release = self.github.find("v3.0.0")
+        self.assertTrue(release["draft"])
+        self.assertIsNone(self.github.latest)
+        self.assertNotIn('version "3.0.0"', self.remote_file(CASK))
+
+        with self.assertRaises(Exception):
+            publisher.finalize()
+        self.assertTrue(self.github.find("v3.0.0")["draft"])
+
+        release = self.github.find("v3.0.0")
+        for name in ("Endu-3.0.0-linux-x64.tar.gz", "Endu-3.0.0-linux-x64.tar.gz.sha256"):
+            release["assets"].append(
+                {"name": name, "state": "uploaded", "size": 10, "digest": None}
+            )
+        publisher.finalize()
+        self.assertFalse(self.github.find("v3.0.0")["draft"])
+        self.assertEqual(self.github.latest, "v3.0.0")
+        self.assertIn('version "3.0.0"', self.remote_file(CASK))
+
     def test_first_release_uses_cargo_version_and_exact_source(self):
         publisher = self.publisher()
         self.assertEqual(publisher.plan(), {"version": "3.0.0", "build": "true", "skip": "false"})

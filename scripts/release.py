@@ -203,7 +203,7 @@ class Publisher:
         if cargo_version(manifest) != self.version:
             raise ValueError("Published tag's Cargo version does not match the release")
 
-    def publish(self):
+    def publish(self, keep_draft=False):
         releases = self.github.releases()
         plan = release_plan(self.version, releases)
         if plan["skip"] == "true":
@@ -236,6 +236,44 @@ class Publisher:
             checksum = archive_checksum(downloaded, self.version, asset.get("digest"))
             if version_tuple(self.version) >= (3, 0, 5):
                 # Check the actual remote asset, including resumed drafts.
+                verify_archive(downloaded, self.root / CERTIFICATE)
+        if keep_draft and not published:
+            # The Linux job still has to attach its tarball and checksum;
+            # `finalize` flips the release to latest only with every asset.
+            print(f"Keeping {self.tag} as a draft until the Linux assets are attached")
+            return
+        if not published:
+            newer = any(item > version_tuple(self.version)
+                        for item in stable_releases(self.github.releases()))
+            self.github.publish(self.tag, latest=not newer)
+        self.update_cask(checksum)
+
+    def finalize(self):
+        releases = self.github.releases()
+        plan = release_plan(self.version, releases)
+        if plan["skip"] == "true":
+            print(f"Skipping {self.tag}: a newer version has already been published")
+            return
+        release = next((item for item in releases if item["tag_name"] == self.tag), None)
+        if release is None:
+            raise ValueError(f"{self.tag} has no draft release to finalize")
+        required = [
+            f"Endu-{self.version}.zip",
+            f"Endu-{self.version}-linux-x64.tar.gz",
+            f"Endu-{self.version}-linux-x64.tar.gz.sha256",
+        ]
+        for name in required:
+            asset = next((item for item in release["assets"] if item["name"] == name), None)
+            if not asset or asset.get("state") != "uploaded" or asset.get("size", 0) == 0:
+                raise ValueError(f"{self.tag} is missing a complete {name}; staying draft")
+        published = not release["draft"]
+        if published:
+            self.verify_published_source()
+        asset = self.find_asset(release)
+        with tempfile.TemporaryDirectory(prefix="endu-release-") as temporary:
+            downloaded = self.github.download(self.tag, asset["name"], Path(temporary))
+            checksum = archive_checksum(downloaded, self.version, asset.get("digest"))
+            if version_tuple(self.version) >= (3, 0, 5):
                 verify_archive(downloaded, self.root / CERTIFICATE)
         if not published:
             newer = any(item > version_tuple(self.version)
@@ -301,7 +339,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version")
     commands.add_parser("plan")
-    commands.add_parser("publish")
+    publish_parser = commands.add_parser("publish")
+    publish_parser.add_argument("--keep-draft", action="store_true")
+    commands.add_parser("finalize")
     writer = commands.add_parser("write-cask")
     writer.add_argument("version")
     writer.add_argument("checksum")
@@ -321,8 +361,10 @@ def main():
             with open(os.environ["GITHUB_OUTPUT"], "a") as output:
                 for key, value in plan.items():
                     output.write(f"{key}={value}\n")
+        elif args.command == "finalize":
+            publisher.finalize()
         else:
-            publisher.publish()
+            publisher.publish(keep_draft=args.keep_draft)
 
 
 if __name__ == "__main__":

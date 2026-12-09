@@ -48,7 +48,9 @@ else
   hash=$(shasum -a 256 "$archive" | awk '{print $1}')
 fi
 
+printf '%s  %s\n' "$hash" "$(basename "$archive")" > "$archive.sha256"
 printf '%s\n' "$archive"
+printf '%s\n' "$archive.sha256"
 printf 'sha256 %s\n' "$hash"
 if command -v objdump >/dev/null 2>&1; then
   max_glibc=$(objdump -T "$staging/endu" 2>/dev/null | sed -n 's/.*GLIBC_\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | sort -V | tail -n 1)
