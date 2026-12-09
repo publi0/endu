@@ -48,6 +48,7 @@ libc = "0.2.190"
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["x11", "wayland"] }
 x11rb = { version = "0.13.2", features = ["xinput", "xtest"] }
+zbus = "5.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Core Text font loading on macOS.

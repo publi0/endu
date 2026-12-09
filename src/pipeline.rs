@@ -302,7 +302,15 @@ impl OrderedOutputs {
             }
             return Vec::new();
         }
-        self.waiting.insert(job.sequence(), job);
+        if let Some(OutputJob::Completed {
+            control,
+            recovery: Some(pending),
+            ..
+        }) = self.waiting.insert(job.sequence(), job)
+            && control.keep_for_recovery()
+        {
+            pending.preserve_stopped();
+        }
         let mut ready = Vec::new();
         while let Some(job) = self.waiting.remove(&self.next_sequence) {
             ready.push(job);

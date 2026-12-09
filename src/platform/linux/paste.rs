@@ -329,6 +329,9 @@ pub fn post_return(pid: i32) -> Result<()> {
 }
 
 pub fn type_text(text: &str, pid: i32) -> Result<()> {
+    if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
+        bail!("cannot verify the foreground process on this Wayland session before typing");
+    }
     ready_to_post(pid, false)?;
     for line in text.split_inclusive('\n') {
         let (segment, newline) = match line.strip_suffix('\n') {
@@ -337,7 +340,8 @@ pub fn type_text(text: &str, pid: i32) -> Result<()> {
         };
         if !segment.is_empty() {
             let ok = if is_wayland() {
-                run_status("wtype", &["--", segment], None, IPC_TIMEOUT)
+                (!super::util::is_gnome()
+                    && run_status("wtype", &["--", segment], None, IPC_TIMEOUT))
                     || run_status("ydotool", &["type", "--", segment], None, IPC_TIMEOUT)
             } else {
                 run_status(

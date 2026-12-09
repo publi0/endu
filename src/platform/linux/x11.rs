@@ -336,13 +336,17 @@ fn start_clipboard_worker() -> Option<ClipboardHandle> {
     if spawned.is_err() {
         return None;
     }
-    if ready_rx.recv_timeout(IPC_TIMEOUT).ok() != Some(true) {
-        return None;
-    }
-    Some(ClipboardHandle {
+    let handle = ClipboardHandle {
         sender: Mutex::new(cmd_tx),
         wake_fd,
-    })
+    };
+    if ready_rx.recv_timeout(IPC_TIMEOUT).ok() != Some(true) {
+        // Drop `cmd_tx` and wake `wake_fd` so `run_clipboard_loop` exits
+        // immediately instead of leaking an idle worker thread.
+        handle.wake();
+        return None;
+    }
+    Some(handle)
 }
 
 fn run_clipboard_loop(

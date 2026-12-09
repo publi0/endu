@@ -285,9 +285,10 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         if preview.is_none() && status_actions.is_some() {
             crate::status_item::set_stores(history.clone(), menu_recovery);
         }
+        let tray_installed = crate::status_item::installed();
         crate::app_settings::set_dock_icon_visible(crate::app_settings::dock_icon_visible(
             show_dock_icon,
-            status_actions.is_some(),
+            tray_installed,
         ));
         let ui = Rc::new(Ui {
             app_window: app_window.clone(),
@@ -304,7 +305,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                     show_dock_icon,
                     setup_ready,
                     onboarding_completed,
-                    ui.status_actions.is_some(),
+                    tray_installed,
                 ));
         if open_on_launch && let Err(error) = ui.open(cx) {
             tracing::error!(%error, "could not open Endu");

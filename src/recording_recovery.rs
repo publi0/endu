@@ -497,37 +497,29 @@ impl RecordingRecovery {
     /// retention window (`Day`, `Week`, `Month`). `Off` and `Forever` keep
     /// recovery entries until manually handled.
     pub fn prune_expired_at(&self, now_ms: u64) -> usize {
-        let expired: Vec<(String, bool)> = {
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(max_age) = state.retention.max_age_ms() else {
-                return 0;
-            };
-            let cutoff = now_ms.saturating_sub(max_age);
-            state
-                .entries
-                .values()
-                .filter(|entry| entry.timestamp_ms < cutoff && !state.active.contains(&entry.id))
-                .map(|entry| (entry.id.clone(), entry.volatile))
-                .collect()
+        // Hold `self.state` across file deletion (matching `delete()`) so a
+        // concurrent Retry cannot claim an entry while its WAV is being unlinked.
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(max_age) = state.retention.max_age_ms() else {
+            return 0;
         };
+        let cutoff = now_ms.saturating_sub(max_age);
+        let expired: Vec<(String, bool)> = state
+            .entries
+            .values()
+            .filter(|entry| entry.timestamp_ms < cutoff && !state.active.contains(&entry.id))
+            .map(|entry| (entry.id.clone(), entry.volatile))
+            .collect();
         if expired.is_empty() {
             return 0;
         }
-        let mut removed = Vec::with_capacity(expired.len());
+        let mut count = 0;
         for (id, volatile) in expired {
             if !volatile && let Err(error) = remove_recording_files(&self.directory, &id) {
                 tracing::warn!(%error, "could not remove expired recovery recording");
                 continue;
             }
-            removed.push(id);
-        }
-        if removed.is_empty() {
-            return 0;
-        }
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut count = 0;
-        for id in removed {
-            if !state.active.contains(&id) && state.entries.remove(&id).is_some() {
+            if state.entries.remove(&id).is_some() {
                 state.volatile.remove(&id);
                 count += 1;
             }

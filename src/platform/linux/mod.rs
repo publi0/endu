@@ -21,10 +21,12 @@ pub mod paste;
 pub mod paste_notice;
 pub mod permissions;
 pub mod recording_environment;
+pub mod status_item;
 pub mod text;
+mod tray_icon;
 mod uinput;
 pub mod update_check;
 pub(crate) mod util;
 pub mod x11;
 
-pub use super::fallback::{dictation_hud, permission_guide, status_item};
+pub use super::fallback::{dictation_hud, permission_guide};
