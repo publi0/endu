@@ -1414,7 +1414,7 @@ fn attempt_reason(
             }
         }
         ErrorKind::Network => network_reason(&detail.to_lowercase()).unwrap_or_else(|| {
-            t("The network connection to the API failed. Check your internet connection.").into()
+            t("The network connection to the API failed. Check your internet connection; a corporate firewall or proxy may be blocking this host.").into()
         }),
         ErrorKind::InvalidResponse => {
             t("The API returned an invalid or empty transcription response.").into()
@@ -1459,7 +1459,7 @@ fn network_reason(detail: &str) -> Option<String> {
                 .into(),
         )
     } else if detail.contains("network") || detail.contains("offline") || detail.contains("curl") {
-        Some(t("The network connection to the API failed. Check your internet connection.").into())
+        Some(t("The network connection to the API failed. Check your internet connection; a corporate firewall or proxy may be blocking this host.").into())
     } else {
         None
     }

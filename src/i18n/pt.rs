@@ -1083,8 +1083,8 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Não foi possível iniciar o cliente de rede.",
     ),
     (
-        "The network connection to the API failed. Check your internet connection.",
-        "A conexão de rede com a API falhou. Verifique sua internet.",
+        "The network connection to the API failed. Check your internet connection; a corporate firewall or proxy may be blocking this host.",
+        "A conexão de rede com a API falhou. Verifique sua internet; um firewall ou proxy corporativo pode estar bloqueando este host.",
     ),
     (
         "The requested model or API endpoint was not found (HTTP 404).",
