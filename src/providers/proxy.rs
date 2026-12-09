@@ -386,14 +386,19 @@ fn strip_js_comments(input: &str) -> String {
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = in_quote {
-            out.push(b as char);
             if b == b'\\' && i + 1 < bytes.len() {
-                i += 1;
-                out.push(bytes[i] as char);
-            } else if b == q {
-                in_quote = None;
+                out.push('\\');
+                let escaped = input[i + 1..].chars().next().unwrap();
+                out.push(escaped);
+                i += 1 + escaped.len_utf8();
+            } else {
+                let ch = input[i..].chars().next().unwrap();
+                out.push(ch);
+                if b == q {
+                    in_quote = None;
+                }
+                i += ch.len_utf8();
             }
-            i += 1;
             continue;
         }
         if b == b'"' || b == b'\'' {
@@ -437,14 +442,18 @@ fn parse_pac_return_string(value: &str) -> Option<String> {
         if parts.next().is_some() {
             continue;
         }
-        if (kind.eq_ignore_ascii_case("PROXY") || kind.eq_ignore_ascii_case("HTTPS"))
+        let scheme = if kind.eq_ignore_ascii_case("PROXY") {
+            Some("http")
+        } else if kind.eq_ignore_ascii_case("HTTPS") {
+            Some("https")
+        } else if kind.eq_ignore_ascii_case("SOCKS") || kind.eq_ignore_ascii_case("SOCKS5") {
+            Some("socks5")
+        } else {
+            None
+        };
+        if let Some(scheme) = scheme
             && addr.contains(':')
         {
-            let scheme = if kind.eq_ignore_ascii_case("HTTPS") {
-                "https"
-            } else {
-                "http"
-            };
             let candidate = format!("{scheme}://{addr}");
             if Url::parse(&candidate)
                 .ok()
@@ -560,13 +569,16 @@ fn resolve_gnome_proxy(target: &Url) -> Option<String> {
     use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
 
+    type GnomeProxyCache = Mutex<HashMap<String, (Instant, Option<String>)>>;
     const CACHE_TTL: Duration = Duration::from_secs(60);
-    static GNOME_PROXY_CACHE: LazyLock<Mutex<HashMap<String, (Instant, Option<String>)>>> =
+    static GNOME_PROXY_CACHE: LazyLock<GnomeProxyCache> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
 
     let origin = origin_key(target)?;
     let cached = {
-        let guard = GNOME_PROXY_CACHE.lock().ok()?;
+        let guard = GNOME_PROXY_CACHE
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         guard
             .get(&origin)
             .filter(|(at, _)| at.elapsed() < CACHE_TTL)
@@ -576,12 +588,13 @@ fn resolve_gnome_proxy(target: &Url) -> Option<String> {
         return result;
     }
     let resolved = probe_gnome_proxy(target, &origin);
-    if let Ok(mut guard) = GNOME_PROXY_CACHE.lock() {
-        if guard.len() >= 32 {
-            guard.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
-        }
-        guard.insert(origin, (Instant::now(), resolved.clone()));
+    let mut guard = GNOME_PROXY_CACHE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if guard.len() >= 32 {
+        guard.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
     }
+    guard.insert(origin, (Instant::now(), resolved.clone()));
     resolved
 }
 
@@ -597,7 +610,11 @@ fn probe_gnome_proxy(target: &Url, origin: &str) -> Option<String> {
             if token.starts_with("direct://") {
                 return None;
             }
-            if (token.starts_with("http://") || token.starts_with("https://"))
+            if (token.starts_with("http://")
+                || token.starts_with("https://")
+                || token.starts_with("socks://")
+                || token.starts_with("socks4://")
+                || token.starts_with("socks5://"))
                 && Url::parse(token).is_ok()
             {
                 return Some(token.to_owned());

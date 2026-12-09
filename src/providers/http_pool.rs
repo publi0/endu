@@ -26,6 +26,10 @@ struct PoolState {
     agent: ureq::Agent,
     /// Bumped whenever `agent` (and with it every pooled socket) is replaced.
     generation: u64,
+    /// Wall and monotonic time when `agent` was created, so an unused/failed
+    /// agent (e.g. built at `--autostart` before VPN/PAC came up) still
+    /// refreshes after `POOL_IDLE` or sleep.
+    created: (SystemTime, Instant),
     /// Wall and monotonic time of the last request that returned a socket.
     last_use: Option<(SystemTime, Instant)>,
     /// Origins (scheme and authority) that returned a socket to this agent's
@@ -104,6 +108,7 @@ impl HttpPool {
             state: Mutex::new(PoolState {
                 agent: pool_agent(),
                 generation: 0,
+                created: (SystemTime::now(), Instant::now()),
                 last_use: None,
                 pooled: Default::default(),
             }),
@@ -127,7 +132,8 @@ impl HttpPool {
     ) -> Checkout {
         let stale_generation = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            pool_suspect(state.last_use, wall, now).then_some(state.generation)
+            pool_suspect(state.last_use.or(Some(state.created)), wall, now)
+                .then_some(state.generation)
         };
         // Build any replacement agent outside `self.state` so a slow Linux
         // GNOME/PAC proxy probe during prewarm never blocks dictation uploads.
@@ -138,6 +144,7 @@ impl HttpPool {
         {
             state.agent = fresh_agent;
             state.generation = state.generation.wrapping_add(1);
+            state.created = (wall, now);
             state.last_use = None;
             state.pooled.clear();
         }
@@ -225,5 +232,18 @@ mod tests {
         assert!(pool_suspect(recent, wall + POOL_IDLE, now + POOL_IDLE));
         // A clock set backwards cannot vouch for the socket either.
         assert!(pool_suspect(recent, wall - Duration::from_secs(1), now));
+    }
+
+    #[test]
+    fn unused_pool_refreshes_agent_after_idle_or_sleep() {
+        let pool = HttpPool::new();
+        let wall = SystemTime::now();
+        let now = Instant::now();
+        let initial = pool.checkout_at(None, wall, now);
+        assert_eq!(initial.generation, 0);
+        // Even if `used()` was never called (e.g. failed before VPN came up),
+        // the pool must refresh after `POOL_IDLE` so GNOME/PAC proxy state is re-probed.
+        let refreshed = pool.checkout_at(None, wall + POOL_IDLE, now + POOL_IDLE);
+        assert_eq!(refreshed.generation, 1);
     }
 }

@@ -110,29 +110,39 @@ impl Paster {
     }
 
     pub fn prepare(&mut self) {
-        let change_count = self.clipboard.change_count();
-        if self
-            .prepared_clipboard
-            .as_ref()
-            .is_some_and(|prepared| prepared.change_count == change_count)
+        // Linux clipboard change counters are process-local and do not observe
+        // copies made in other applications; capture fresh at paste time so a
+        // stale pre-recording snapshot can never overwrite a newer user copy.
+        #[cfg(target_os = "linux")]
         {
-            return;
+            self.prepared_clipboard = None;
         }
-        self.prepared_clipboard = None;
-        let _restore = self
-            .clipboard_restore
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let started = Instant::now();
-        match self.clipboard.capture() {
-            Ok(snapshot) => {
-                self.prepared_clipboard = Some(PreparedClipboard {
-                    change_count,
-                    snapshot,
-                    capture_ms: started.elapsed().as_millis(),
-                });
+        #[cfg(not(target_os = "linux"))]
+        {
+            let change_count = self.clipboard.change_count();
+            if self
+                .prepared_clipboard
+                .as_ref()
+                .is_some_and(|prepared| prepared.change_count == change_count)
+            {
+                return;
             }
-            Err(error) => tracing::debug!(%error, "eager clipboard capture failed"),
+            self.prepared_clipboard = None;
+            let _restore = self
+                .clipboard_restore
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let started = Instant::now();
+            match self.clipboard.capture() {
+                Ok(snapshot) => {
+                    self.prepared_clipboard = Some(PreparedClipboard {
+                        change_count,
+                        snapshot,
+                        capture_ms: started.elapsed().as_millis(),
+                    });
+                }
+                Err(error) => tracing::debug!(%error, "eager clipboard capture failed"),
+            }
         }
     }
 

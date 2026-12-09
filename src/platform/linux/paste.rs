@@ -206,32 +206,26 @@ pub fn can_inject() -> bool {
     }
     // GNOME Mutter does not implement `zwp_virtual_keyboard_v1`, so `wtype`
     // always fails on GNOME Wayland even when installed in PATH.
-    if !is_gnome_desktop() && command_in_path("wtype") {
+    if !super::util::is_gnome() && command_in_path("wtype") {
         return true;
     }
-    command_in_path("ydotool") && ydotoold_socket_exists()
+    command_in_path("ydotool") && ydotoold_socket_reachable()
 }
 
-fn is_gnome_desktop() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP")
-        .map(|v| v.to_ascii_uppercase().contains("GNOME"))
-        .unwrap_or(false)
-}
+fn ydotoold_socket_reachable() -> bool {
+    use std::os::unix::net::UnixStream;
 
-fn ydotoold_socket_exists() -> bool {
     if let Some(path) = std::env::var_os("YDOTOOL_SOCKET")
-        && std::path::Path::new(&path).exists()
+        && UnixStream::connect(&path).is_ok()
     {
         return true;
     }
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
-        && std::path::Path::new(&runtime)
-            .join(".ydotool_socket")
-            .exists()
+        && UnixStream::connect(std::path::Path::new(&runtime).join(".ydotool_socket")).is_ok()
     {
         return true;
     }
-    std::path::Path::new("/tmp/.ydotool_socket").exists()
+    UnixStream::connect("/tmp/.ydotool_socket").is_ok()
 }
 
 fn command_in_path(name: &str) -> bool {

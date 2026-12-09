@@ -421,8 +421,8 @@ colar” vem de lá, e o crédito é deles.
 
 O caminho aqui foi outro: um app menor, focado em transcrição remota e em
 controle fino sobre ela. Saíram os modelos locais, Voice Commands, Voice Action,
-Modes e a integração com OpenCode, reuniões, a API local e o SDK, o suporte a
-Linux, o Sparkle e a sincronização com o upstream. Entraram os provedores
+Modes e a integração com OpenCode, reuniões, a API local e o SDK, o Sparkle e a
+sincronização com o upstream. Entraram os provedores
 nativos com streaming, a cadeia de fallback, perfis por modelo, vocabulário,
 pós-processamento, recuperação de gravações, estatísticas e a nova identidade.
 
