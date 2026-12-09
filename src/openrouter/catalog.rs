@@ -191,6 +191,9 @@ pub fn fetch(config: &Config) -> Result<Vec<CatalogModel>> {
     )
     .wrap_err("could not reach OpenRouter")?;
     if !response.is_success() {
+        if let Some(message) = http::blocked_status_message("OpenRouter", response.status) {
+            bail!("{message}");
+        }
         bail!("OpenRouter returned HTTP {}.", response.status);
     }
     parse(&response.body)

@@ -44,6 +44,39 @@ pub(crate) fn get(url: &str, api_key: &str, timeout: Duration) -> Result<Respons
     request(url, api_key, None, timeout)
 }
 
+/// User-facing wording for a transport failure, so a corporate block reads
+/// as a network problem instead of a raw socket error or a bad key.
+pub(crate) fn unreachable_message() -> String {
+    crate::i18n::t(
+        "Could not reach the provider. Check the network connection; a corporate firewall or proxy may be blocking this host.",
+    )
+    .into()
+}
+
+/// Statuses that usually mean the request never reached the provider as
+/// sent — a firewall/proxy denial, proxy authentication, or a redirect to a
+/// block/captive page (redirects are never followed with credentials).
+/// Returns `None` for ordinary provider answers, which keep their own
+/// caller-specific wording.
+pub(crate) fn blocked_status_message(subject: &str, status: u16) -> Option<String> {
+    match status {
+        403 => Some(tf!(
+            "{subject} could not be reached (HTTP 403). A corporate firewall or proxy may be blocking this host, or the key may lack read permission.",
+            subject = subject
+        )),
+        407 => Some(tf!(
+            "A corporate proxy requires authentication (HTTP 407), so {subject} could not be reached. Configure the proxy credentials or ask IT to allow this host.",
+            subject = subject
+        )),
+        300..=399 => Some(tf!(
+            "The request to {subject} was redirected (HTTP {status}) instead of reaching it. A corporate proxy or captive portal may be intercepting the connection.",
+            subject = subject,
+            status = status
+        )),
+        _ => None,
+    }
+}
+
 /// Apply the same origin policy before resolving credentials in every transport.
 /// Parse the host rather than trusting prefixes such as `localhost.evil`.
 pub(crate) fn validate_url(value: &str) -> Result<()> {
@@ -95,15 +128,19 @@ fn request(url: &str, api_key: &str, body: Option<&str>, timeout: Duration) -> R
         if !api_key.is_empty() {
             req = req.header("Authorization", &format!("Bearer {api_key}"));
         }
-        req.send(body)
-            .map_err(|error| eyre!("network error: {error}"))?
+        req.send(body).map_err(|error| {
+            tracing::debug!(%error, "provider request failed");
+            eyre!("{}", unreachable_message())
+        })?
     } else {
         let mut req = agent.get(url).header("X-Title", "Endu");
         if !api_key.is_empty() {
             req = req.header("Authorization", &format!("Bearer {api_key}"));
         }
-        req.call()
-            .map_err(|error| eyre!("network error: {error}"))?
+        req.call().map_err(|error| {
+            tracing::debug!(%error, "provider request failed");
+            eyre!("{}", unreachable_message())
+        })?
     };
     let status = response.status().as_u16();
     let retry_after = response
@@ -119,7 +156,10 @@ fn request(url: &str, api_key: &str, body: Option<&str>, timeout: Duration) -> R
         .as_reader()
         .take((MAX_BODY_BYTES * 2) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|error| eyre!("could not read response body: {error}"))?;
+        .map_err(|error| {
+            tracing::debug!(%error, "provider response body could not be read");
+            eyre!("{}", unreachable_message())
+        })?;
     Ok(Response {
         status,
         retry_after,
@@ -182,6 +222,53 @@ mod tests {
         assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), None);
         assert_eq!(parse_retry_after("-1"), None);
         assert_eq!(parse_retry_after("1e300"), Some(MAX_RETRY_AFTER));
+    }
+
+    #[test]
+    fn blocked_statuses_point_at_firewall_or_proxy_instead_of_the_key() {
+        let denied = blocked_status_message("OpenRouter", 403).expect("403 is a block signal");
+        assert!(denied.contains("403"), "{denied}");
+        assert!(denied.contains("firewall or proxy"), "{denied}");
+
+        let auth = blocked_status_message("OpenAI", 407).expect("407 is a block signal");
+        assert!(auth.contains("407"), "{auth}");
+        assert!(auth.contains("proxy"), "{auth}");
+
+        let redirected = blocked_status_message("OpenRouter", 302).expect("3xx is interception");
+        assert!(redirected.contains("302"), "{redirected}");
+        assert!(redirected.contains("proxy"), "{redirected}");
+
+        // Ordinary provider answers keep their caller-specific wording.
+        assert!(blocked_status_message("OpenRouter", 401).is_none());
+        assert!(blocked_status_message("OpenRouter", 429).is_none());
+        assert!(blocked_status_message("OpenRouter", 500).is_none());
+
+        assert!(unreachable_message().contains("firewall or proxy"));
+    }
+
+    #[test]
+    fn refused_connections_fail_fast_with_the_blocked_message() {
+        // Bind then drop a loopback listener so the port refuses connections,
+        // like a corporate egress block that resets unknown hosts.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let started = std::time::Instant::now();
+        let error = get(
+            &format!("http://127.0.0.1:{port}/v1"),
+            "sk-test",
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "refused hosts must not stall the caller"
+        );
+        let message = format!("{error:#}");
+        assert!(message.contains("firewall or proxy"), "{message}");
+        assert!(!message.contains("sk-test"), "{message}");
     }
 
     #[test]

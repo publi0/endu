@@ -339,13 +339,20 @@ pub fn check_key(provider: Provider, config: &Config) -> Result<String> {
     if !serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|body| body.is_object()) {
         bail!(
             "{}",
-            t("The provider returned an invalid key-check response.")
+            t(
+                "The provider returned an unexpected key-check response. A corporate proxy or firewall may have intercepted the request, so the key was not validated."
+            )
         );
     }
     Ok(message)
 }
 
 fn check_status(provider: Provider, status: u16) -> Result<String> {
+    // A block/intercept answer says nothing about the key itself.
+    if let Some(message) = crate::openrouter::http::blocked_status_message(provider.label(), status)
+    {
+        return Err(eyre!("{message}"));
+    }
     match status {
         200..=299 => {
             Ok(t("Key accepted. Speech-to-text access is checked when transcribing.").into())
@@ -354,13 +361,6 @@ fn check_status(provider: Provider, status: u16) -> Result<String> {
             "{}",
             tf!(
                 "{provider} rejected the key (HTTP 401).",
-                provider = provider.label()
-            )
-        )),
-        403 => Err(eyre!(
-            "{}",
-            tf!(
-                "{provider} denied this key check (HTTP 403). The key may lack read permission; transcription access has not been tested.",
                 provider = provider.label()
             )
         )),
@@ -382,6 +382,19 @@ fn check_status(provider: Provider, status: u16) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_key_checks_do_not_blame_the_key() {
+        for status in [403, 407, 302] {
+            let error = format!("{:#}", check_status(Provider::OpenAi, status).unwrap_err());
+            assert!(
+                error.contains("proxy") && !error.contains("rejected the key"),
+                "HTTP {status}: {error}"
+            );
+        }
+        let rejected = format!("{:#}", check_status(Provider::OpenAi, 401).unwrap_err());
+        assert!(rejected.contains("rejected the key"), "{rejected}");
+    }
 
     #[test]
     fn a_refused_keychain_read_waits_for_an_explicit_retry() {

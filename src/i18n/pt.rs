@@ -1423,16 +1423,32 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "A resposta da verificação da chave não pôde ser lida com segurança.",
     ),
     (
-        "The provider returned an invalid key-check response.",
-        "O provedor devolveu uma resposta inválida à verificação da chave.",
+        "The provider returned an unexpected key-check response. A corporate proxy or firewall may have intercepted the request, so the key was not validated.",
+        "O provedor devolveu uma resposta inesperada à verificação da chave. Um proxy ou firewall corporativo pode ter interceptado a requisição, então a chave não foi validada.",
+    ),
+    (
+        "OpenRouter returned an unexpected response. A corporate proxy or firewall may have intercepted the request, so the key was not validated.",
+        "O OpenRouter devolveu uma resposta inesperada. Um proxy ou firewall corporativo pode ter interceptado a requisição, então a chave não foi validada.",
+    ),
+    (
+        "Could not reach the provider. Check the network connection; a corporate firewall or proxy may be blocking this host.",
+        "Não foi possível acessar o provedor. Verifique a conexão de rede; um firewall ou proxy corporativo pode estar bloqueando este host.",
     ),
     (
         "{provider} rejected the key (HTTP 401).",
         "{provider} recusou a chave (HTTP 401).",
     ),
     (
-        "{provider} denied this key check (HTTP 403). The key may lack read permission; transcription access has not been tested.",
-        "{provider} negou esta verificação (HTTP 403). A chave pode não ter permissão de leitura; o acesso à transcrição não foi testado.",
+        "{subject} could not be reached (HTTP 403). A corporate firewall or proxy may be blocking this host, or the key may lack read permission.",
+        "Não foi possível acessar {subject} (HTTP 403). Um firewall ou proxy corporativo pode estar bloqueando este host, ou a chave pode não ter permissão de leitura.",
+    ),
+    (
+        "A corporate proxy requires authentication (HTTP 407), so {subject} could not be reached. Configure the proxy credentials or ask IT to allow this host.",
+        "Um proxy corporativo exige autenticação (HTTP 407), então não foi possível acessar {subject}. Configure as credenciais do proxy ou peça ao TI para liberar este host.",
+    ),
+    (
+        "The request to {subject} was redirected (HTTP {status}) instead of reaching it. A corporate proxy or captive portal may be intercepting the connection.",
+        "A requisição para {subject} foi redirecionada (HTTP {status}) em vez de chegar a ele. Um proxy corporativo ou portal cativo pode estar interceptando a conexão.",
     ),
     (
         "The key check was rate limited (HTTP 429). Try again later.",

@@ -428,14 +428,23 @@ pub fn check_key(config: &Config) -> Result<String> {
         );
     }
     if !response.is_success() {
+        if let Some(message) = http::blocked_status_message("OpenRouter", response.status) {
+            bail!("{message}");
+        }
         bail!("OpenRouter returned HTTP {}.", response.status);
     }
     describe_key(&response.body)
 }
 
 fn describe_key(body: &[u8]) -> Result<String> {
-    let value: serde_json::Value = serde_json::from_slice(body)
-        .wrap_err_with(|| format!("invalid JSON response: {}", excerpt(body)))?;
+    // A 200 that is not the provider's JSON is typically a corporate
+    // proxy/firewall block page; never echo its body back into the UI.
+    let value: serde_json::Value = serde_json::from_slice(body).wrap_err_with(|| {
+        crate::i18n::t(
+            "OpenRouter returned an unexpected response. A corporate proxy or firewall may have intercepted the request, so the key was not validated.",
+        )
+        .to_owned()
+    })?;
     let data = value.get("data").unwrap_or(&value);
     let mut parts = vec![crate::i18n::t("Key works").to_owned()];
     if let Some(label) = data.get("label").and_then(serde_json::Value::as_str) {
@@ -580,6 +589,7 @@ fn keychain_key() -> KeychainRead {
 }
 
 /// Short, single-line excerpt of a response body for error messages.
+#[cfg(test)]
 pub(crate) fn excerpt(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -795,6 +805,15 @@ mod tests {
             config.endpoint("audio/transcriptions"),
             "https://example.test/api/v1/audio/transcriptions"
         );
+    }
+
+    #[test]
+    fn a_block_page_key_response_is_reported_as_interception_not_echoed() {
+        let error =
+            describe_key(b"<html><title>Blocked by proxy MARKER</title></html>").unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("intercepted"), "{message}");
+        assert!(!message.contains("MARKER"), "{message}");
     }
 
     #[test]
