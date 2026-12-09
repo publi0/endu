@@ -66,6 +66,15 @@ workstation:
    - **Window lifetime**: closing the Settings window keeps Endu running in the
      background so shortcuts stay active. Click Endu in Activities to reopen
      Settings, or run `endu quit` (or right-click → *Quit Endu*) to exit.
+   - **Tray icon**: Endu registers a `StatusNotifierItem`/AppIndicator icon
+     (inline bitmap icons, so it renders even on GNOME 40 without an icon-cache
+     rebuild) with quick actions for Settings, Paste Last, History and failed
+     recordings. KDE, XFCE and Waybar show it natively; GNOME needs a tray
+     extension — on RHEL 9 install `gnome-shell-extension-appindicator` and
+     enable *AppIndicator Support* (`gnome-extensions enable
+     appindicatorsupport@rgcjonas.gmail.com`). Without a tray host Endu simply
+     opens Settings on launch instead, and it picks the icon up automatically
+     if the extension is enabled later.
 
 4. **Corporate proxy, `.pac` autoconfig, and TLS inspection (e.g. Skyhigh Security)**:
    - Both HTTPS uploads (`ureq`) and live WebSocket streaming (`tungstenite`
@@ -197,9 +206,10 @@ root privileges.
 
 ## Known gaps
 
-- Floating click-through dictation HUD and StatusNotifierItem system tray icon
-  are not wired yet on Linux (they fall back cleanly without affecting
-  dictation; deferred paste notices use `notify-send`).
+- The floating click-through dictation HUD is not wired yet on Linux (it
+  falls back cleanly without affecting dictation; deferred paste notices use
+  `notify-send`). The StatusNotifierItem tray icon is wired (see *Tray icon*
+  above).
 - On GNOME Wayland (RHEL 9), Mutter does not expose the PID of native Wayland
   windows; Endu falls back to allowing paste into the active Wayland window
   while keeping per-process verification on X11, XWayland, Hyprland and Sway.

@@ -333,12 +333,13 @@ impl DbusMenu {
         recursion_depth: i32,
         property_names: &[String],
     ) -> (u32, DbusMenuItem) {
-        let (phase, ready_to_paste, recovery) = {
+        let (phase, ready_to_paste, recovery, pending_update) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 guard.activity.phase(),
                 guard.ready_to_paste,
                 guard.recovery.clone(),
+                guard.pending_update.clone(),
             )
         };
 
@@ -456,14 +457,24 @@ impl DbusMenu {
         builder.push_label(t("History"), true, Some(StatusItemAction::OpenHistory));
         builder.push_label(t("Models"), true, Some(StatusItemAction::OpenModels));
         builder.push_label(t("Providers"), true, Some(StatusItemAction::OpenProviders));
+        if let Some(version) = pending_update {
+            builder.push_separator();
+            builder.push_label(
+                &tf!("Restart to Update to Endu {version}", version = version),
+                true,
+                Some(StatusItemAction::RestartToUpdate),
+            );
+        }
         builder.push_separator();
         builder.push_label(t("Quit Endu"), true, Some(StatusItemAction::Quit));
 
         let want_children_display = builder.want_prop("children-display");
+        // `GetLayout` must return the current revision unchanged: hosts
+        // compare it with the revision from `LayoutUpdated`/`AboutToShow`
+        // and re-fetch while it keeps moving, which would loop the menu.
         let revision = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.menu_actions = builder.actions;
-            guard.menu_revision = guard.menu_revision.wrapping_add(1).max(1);
             guard.menu_revision
         };
 
@@ -563,14 +574,23 @@ impl DbusMenu {
     }
 
     fn about_to_show(&self, _id: i32) -> bool {
-        let _ = self.rebuild_layout(-1, &[]);
+        // Recovery entries are read fresh by the following `GetLayout`;
+        // bumping the revision here (and only here / on `LayoutUpdated`)
+        // lets the host tell this layout apart from the previous one.
+        bump_menu_revision(&self.state);
         true
     }
 
     fn about_to_show_group(&self, ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
-        let _ = self.rebuild_layout(-1, &[]);
+        bump_menu_revision(&self.state);
         (ids, Vec::new())
     }
+}
+
+fn bump_menu_revision(state: &Arc<Mutex<SharedState>>) -> u32 {
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    guard.menu_revision = guard.menu_revision.wrapping_add(1).max(1);
+    guard.menu_revision
 }
 
 fn run_tray_service(
@@ -655,11 +675,7 @@ fn run_tray_service(
                         );
                     }
                     SignalKind::MenuLayout => {
-                        let rev = {
-                            let mut guard = signal_state.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.menu_revision = guard.menu_revision.wrapping_add(1).max(1);
-                            guard.menu_revision
-                        };
+                        let rev = bump_menu_revision(&signal_state);
                         let _ = signal_conn.emit_signal(
                             None::<BusName<'_>>,
                             MENU_PATH,

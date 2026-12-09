@@ -291,25 +291,11 @@ struct OrderedOutputs {
 impl OrderedOutputs {
     fn push(&mut self, job: OutputJob) -> Vec<OutputJob> {
         if job.sequence() < self.next_sequence {
-            if let OutputJob::Completed {
-                control,
-                recovery: Some(pending),
-                ..
-            } = job
-                && control.keep_for_recovery()
-            {
-                pending.preserve_stopped();
-            }
+            preserve_output_job_for_shutdown(job);
             return Vec::new();
         }
-        if let Some(OutputJob::Completed {
-            control,
-            recovery: Some(pending),
-            ..
-        }) = self.waiting.insert(job.sequence(), job)
-            && control.keep_for_recovery()
-        {
-            pending.preserve_stopped();
+        if let Some(replaced) = self.waiting.insert(job.sequence(), job) {
+            preserve_output_job_for_shutdown(replaced);
         }
         let mut ready = Vec::new();
         while let Some(job) = self.waiting.remove(&self.next_sequence) {
@@ -317,6 +303,46 @@ impl OrderedOutputs {
             self.next_sequence += 1;
         }
         ready
+    }
+
+    /// Preserves every still-waiting job when the output worker exits, so a
+    /// completed transcript is never resolved (and its audio deleted) without
+    /// having been pasted.
+    fn drain_preserving_shutdown(&mut self) {
+        for (_, job) in std::mem::take(&mut self.waiting) {
+            preserve_output_job_for_shutdown(job);
+        }
+    }
+}
+
+/// Settles one output job that shutdown (or the output channel closing)
+/// kept from reaching `finish_output`, mirroring the transcription worker:
+/// a user discard resolves, a stopped job keeps its audio for Retry, and
+/// anything else keeps its transcript (or audio without one) in recovery.
+fn preserve_output_job_for_shutdown(job: OutputJob) {
+    let OutputJob::Completed {
+        control,
+        result,
+        recovery: Some(pending),
+        ..
+    } = job
+    else {
+        return;
+    };
+    let pending = *pending;
+    if control.is_user_cancelled() {
+        pending.finish();
+    } else if control.keep_for_recovery() {
+        pending.preserve_stopped();
+    } else {
+        let (text, report) = match *result {
+            Ok(completed) => (
+                (!completed.text.trim().is_empty()).then_some(completed.text),
+                completed.report,
+            ),
+            Err(_) => (None, None),
+        };
+        pending.preserve_for_shutdown(text, report);
     }
 }
 
@@ -878,6 +904,7 @@ fn run_output_worker(
             break;
         };
         if is_shutting_down(state) || matches!(job, OutputJob::Shutdown) {
+            preserve_output_job_for_shutdown(job);
             break;
         }
         if matches!(job, OutputJob::PreparePaste) {
@@ -890,8 +917,14 @@ fn run_output_worker(
             );
             continue;
         }
-        for job in ordered.push(job) {
+        let mut ready = ordered.push(job).into_iter();
+        while let Some(job) = ready.next() {
             if is_shutting_down(state) {
+                preserve_output_job_for_shutdown(job);
+                for job in ready {
+                    preserve_output_job_for_shutdown(job);
+                }
+                ordered.drain_preserving_shutdown();
                 return;
             }
             let event = finish_output(
@@ -918,10 +951,15 @@ fn run_output_worker(
             }
             drop(state);
             if events.send(event).is_err() {
+                for job in ready {
+                    preserve_output_job_for_shutdown(job);
+                }
+                ordered.drain_preserving_shutdown();
                 return;
             }
         }
     }
+    ordered.drain_preserving_shutdown();
 }
 
 fn is_shutting_down(state: &Mutex<WorkerState>) -> bool {
@@ -2443,6 +2481,86 @@ mod tests {
         assert!(entries.iter().all(|entry| {
             entry.status == crate::recording_recovery::RecoveryStatus::Pending && !entry.busy
         }));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn output_worker_exit_preserves_waiting_completed_jobs_for_recovery() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-output-waiting-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let recovery =
+            crate::recording_recovery::RecordingRecovery::open(directory.join("recovery")).unwrap();
+
+        let completed_job = |sequence: u64, text: &str, control: Arc<JobControl>| {
+            let (result, pending) = recovery.transcribe_original_with_cancel(
+                &[0.1; 1_600],
+                Some("Editor"),
+                crate::post_processing::Preferences::default(),
+                || crate::recording_recovery::RecoveryCancel::None,
+                |_| Ok(test_transcription(text)),
+            );
+            OutputJob::Completed {
+                job_id: DictationJobId(sequence),
+                control,
+                result: Box::new(Ok(CompletedTranscript {
+                    options: PasteOptions::default(),
+                    text: result.unwrap().text,
+                    context: ContextSnapshot::default(),
+                    timings: JobTimings {
+                        total_started: Instant::now(),
+                        queue_ms: 0,
+                        audio_ms: 100,
+                        inference_ms: 10,
+                    },
+                    report: None,
+                })),
+                recovery: pending.map(Box::new),
+            }
+        };
+
+        // Both jobs wait behind sequence 0, which never arrives: job 1 was
+        // closed by shutdown (its transcript must stay recoverable), job 2
+        // was discarded by the user (its audio must resolve away).
+        let shutdown_control = Arc::new(JobControl::default());
+        shutdown_control.cancel_for_shutdown();
+        let discarded_control = Arc::new(JobControl::default());
+        assert!(discarded_control.cancel());
+
+        let (jobs, receiver) = mpsc::sync_channel(4);
+        jobs.send(completed_job(1, "kept at shutdown", shutdown_control))
+            .unwrap();
+        jobs.send(completed_job(2, "discarded by user", discarded_control))
+            .unwrap();
+        drop(jobs);
+
+        let (event_sender, _event_receiver) = mpsc::channel();
+        let events = WorkerEvents {
+            sender: event_sender,
+            wake: Arc::default(),
+        };
+        let state = Mutex::new(WorkerState::default());
+        run_output_worker(
+            receiver,
+            &mut |_, _, _, _, _| panic!("waiting jobs must not paste"),
+            None,
+            &state,
+            &events,
+        );
+
+        let entries = recovery.entries("");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].status,
+            crate::recording_recovery::RecoveryStatus::Recovered
+        );
+        assert_eq!(entries[0].text.as_deref(), Some("kept at shutdown"));
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
