@@ -99,6 +99,17 @@ pub(crate) fn ureq_fallback_proxy() -> Option<ureq::Proxy> {
 
 #[cfg(target_os = "linux")]
 fn build_ureq_proxy(raw: &str) -> Option<ureq::Proxy> {
+    let env_no_proxy = env_var_ci("NO_PROXY");
+    let gnome_ignore = gsettings_get("org.gnome.system.proxy", "ignore-hosts");
+    build_ureq_proxy_with_no_proxy(raw, env_no_proxy.as_deref(), gnome_ignore.as_deref())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_ureq_proxy_with_no_proxy(
+    raw: &str,
+    env_no_proxy: Option<&str>,
+    gnome_ignore_hosts: Option<&str>,
+) -> Option<ureq::Proxy> {
     let trimmed = raw.trim();
     let normalized = if trimmed.contains("://") {
         trimmed.to_owned()
@@ -111,42 +122,39 @@ fn build_ureq_proxy(raw: &str) -> Option<ureq::Proxy> {
         "https" => ureq::ProxyProtocol::Https,
         _ => return None,
     };
-    let host = parsed
-        .host_str()?
-        .trim_matches(|c| c == '[' || c == ']')
-        .to_owned();
+    // Preserve brackets on IPv6 hosts (`[::1]`) and percent-encoding on credentials
+    // because `ureq::ProxyBuilder::build()` re-assembles and parses an `http::Uri`.
+    let host = parsed.host_str()?;
     let port = parsed.port_or_known_default().unwrap_or(8080);
 
-    let mut no_proxy_entries = vec![
-        "localhost".to_owned(),
-        "127.0.0.1".to_owned(),
-        "::1".to_owned(),
-    ];
-    if let Some(env_np) = env_var_ci("NO_PROXY") {
-        no_proxy_entries.push(env_np);
+    let mut builder = ureq::Proxy::builder(protocol).host(host).port(port);
+    for loopback in ["localhost", "127.0.0.1", "::1", "[::1]"] {
+        builder = builder.no_proxy(loopback);
     }
-    if let Some(ignore) = gsettings_get("org.gnome.system.proxy", "ignore-hosts") {
+    if let Some(env_np) = env_no_proxy {
+        for entry in env_np.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            builder = builder.no_proxy(entry);
+        }
+    }
+    if let Some(ignore) = gnome_ignore_hosts {
         let normalized_ignore = ignore
+            .trim()
             .trim_start_matches("@as ")
             .trim_matches(|c| c == '[' || c == ']')
             .replace('\'', "");
-        if !normalized_ignore.trim().is_empty() {
-            no_proxy_entries.push(normalized_ignore);
+        for entry in normalized_ignore
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            builder = builder.no_proxy(entry);
         }
     }
-    let no_proxy = no_proxy_entries.join(",");
-
-    let mut builder = ureq::Proxy::builder(protocol)
-        .host(&host)
-        .port(port)
-        .no_proxy(&no_proxy);
     if !parsed.username().is_empty() {
-        let user = percent_decode(parsed.username());
-        builder = builder.username(&user);
+        builder = builder.username(parsed.username());
     }
     if let Some(pass) = parsed.password() {
-        let pass = percent_decode(pass);
-        builder = builder.password(&pass);
+        builder = builder.password(pass);
     }
     builder.build().ok()
 }
@@ -723,5 +731,34 @@ mod tests {
         assert!(is_loopback_host("127.0.0.1"));
         assert!(is_loopback_host("[::1]"));
         assert!(!is_loopback_host("api.openai.com"));
+    }
+
+    #[test]
+    fn ureq_proxy_builder_splits_no_proxy_and_handles_ipv6_and_credentials() {
+        let proxy = build_ureq_proxy_with_no_proxy(
+            "http://alice:p%23ss%3F@proxy.corp.local:8080",
+            Some("intranet.corp, *.internal.local"),
+            Some("['localhost', '127.0.0.0/8', '*.skyhigh.local']"),
+        )
+        .expect("proxy should build");
+
+        let localhost: ureq::http::Uri = "http://localhost:8080/v1".parse().unwrap();
+        let loopback_v4: ureq::http::Uri = "http://127.0.0.1:9999/v1".parse().unwrap();
+        let loopback_v6: ureq::http::Uri = "http://[::1]:9999/v1".parse().unwrap();
+        let env_bypass: ureq::http::Uri = "https://intranet.corp/api".parse().unwrap();
+        let env_wildcard: ureq::http::Uri = "https://git.internal.local/api".parse().unwrap();
+        let gnome_bypass: ureq::http::Uri = "https://gate.skyhigh.local/api".parse().unwrap();
+        let remote: ureq::http::Uri = "https://api.openai.com/v1/audio".parse().unwrap();
+
+        assert!(proxy.is_no_proxy(&localhost));
+        assert!(proxy.is_no_proxy(&loopback_v4));
+        assert!(proxy.is_no_proxy(&loopback_v6));
+        assert!(proxy.is_no_proxy(&env_bypass));
+        assert!(proxy.is_no_proxy(&env_wildcard));
+        assert!(proxy.is_no_proxy(&gnome_bypass));
+        assert!(!proxy.is_no_proxy(&remote));
+
+        let ipv6_proxy = build_ureq_proxy_with_no_proxy("http://[::1]:8080", None, None);
+        assert!(ipv6_proxy.is_some());
     }
 }
