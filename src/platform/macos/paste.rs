@@ -260,6 +260,17 @@ fn capture_clipboard(clipboard: &NSPasteboard) -> Result<ClipboardSnapshot> {
             (unsafe { PasteboardGetItemFlavorFlags(pasteboard.0, item, flavor, &mut flags) }) == 0
                 && flags & SYSTEM_TRANSLATED_FLAVOR == 0
         });
+        let ephemeral = (0..flavor_count).any(|flavor_index| {
+            let flavor = unsafe { CFArrayGetValueAtIndex(flavors, flavor_index) };
+            !flavor.is_null()
+                && cf_string(flavor).is_ok_and(|data_type| is_ephemeral_marker(&data_type))
+        });
+        if ephemeral {
+            tracing::debug!("skipping concealed/transient clipboard item");
+            unsafe { CFRelease(flavors) };
+            items.push(Vec::new());
+            continue;
+        }
         let result = (0..flavor_count)
             .map(|flavor_index| {
                 let flavor = unsafe { CFArrayGetValueAtIndex(flavors, flavor_index) };
@@ -329,6 +340,16 @@ fn capture_clipboard(clipboard: &NSPasteboard) -> Result<ClipboardSnapshot> {
 
 fn should_preserve_flavor(flags: u32, has_authoritative_flavor: bool) -> bool {
     !has_authoritative_flavor || flags & SYSTEM_TRANSLATED_FLAVOR == 0
+}
+
+/// Password managers mark auto-clearing copies with these marker flavors.
+/// Preserving and later restoring such an item would resurrect a secret its
+/// owner already cleared, so marked items are never captured at all.
+fn is_ephemeral_marker(data_type: &str) -> bool {
+    matches!(
+        data_type,
+        "org.nspasteboard.ConcealedType" | "org.nspasteboard.TransientType"
+    )
 }
 
 fn write_clipboard_text(clipboard: &NSPasteboard, text: &str) -> Result<()> {
@@ -648,6 +669,35 @@ mod tests {
 
         assert_ne!(change_count, first_change_count);
         assert_eq!(*snapshot, capture_clipboard(&clipboard).unwrap());
+    }
+
+    #[test]
+    fn concealed_and_transient_items_are_never_preserved() {
+        let _test = PASTEBOARD_TEST.lock().unwrap();
+        for marker in [
+            "org.nspasteboard.ConcealedType",
+            "org.nspasteboard.TransientType",
+        ] {
+            let clipboard = NSPasteboard::pasteboardWithUniqueName();
+            let item = NSPasteboardItem::new();
+            assert!(item.setData_forType(
+                &NSData::with_bytes(b"hunter2-secret"),
+                &NSString::from_str("public.utf8-plain-text")
+            ));
+            assert!(item.setData_forType(&NSData::with_bytes(b""), &NSString::from_str(marker)));
+            clipboard.clearContents();
+            write_items(&clipboard, vec![item]).unwrap();
+
+            let snapshot = capture_clipboard(&clipboard).unwrap();
+            assert!(
+                snapshot
+                    .items
+                    .iter()
+                    .flatten()
+                    .all(|flavor| flavor.data != b"hunter2-secret"),
+                "{marker} secret must not be captured for restore"
+            );
+        }
     }
 
     #[test]
