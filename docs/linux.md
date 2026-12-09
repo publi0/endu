@@ -15,14 +15,22 @@ systemd, GNOME Keyring (`libsecret`) and glibc 2.34.
 If you do **not** have `sudo` / administrator privileges on your RHEL 9.9
 workstation:
 
-1. **Install without root (one command)**: download
-   `Endu-<version>-linux-x64.tar.gz` from GitHub Releases (built on EL9 /
-   glibc 2.34), extract it into a private temporary directory, and run:
-   ```sh
-   tmp=$(mktemp -d)
-   tar -xzf Endu-<version>-linux-x64.tar.gz -C "$tmp"
-   sh "$tmp/install-linux.sh" --autostart
-   rm -rf "$tmp"
+1. **Install or update without root (one copy-and-paste command)**: fetches the
+   latest `Endu-<version>-linux-x64.tar.gz` from GitHub Releases (built on
+   EL9 / glibc 2.34), extracts into a private temp directory, and installs:
+   ```bash
+   (
+     set -euo pipefail
+     tmp=$(mktemp -d)
+     trap 'rm -rf "$tmp"' EXIT
+     url=$(curl -fsSL https://api.github.com/repos/publi0/endu/releases/latest \
+       | grep -Eo 'https://github\.com/publi0/endu/releases/download/[^"]+linux-x64\.tar\.gz' \
+       | head -n 1)
+     [ -n "$url" ] || { echo "Linux release asset not found." >&2; exit 1; }
+     curl -fsSL "$url" -o "$tmp/endu.tar.gz"
+     tar -xzf "$tmp/endu.tar.gz" -C "$tmp"
+     sh "$tmp/install-linux.sh" --autostart
+   )
    ```
    Using `sh "$tmp/install-linux.sh"` works even when `/tmp` is mounted `noexec`.
    This installs `~/.local/bin/endu`, the SVG app icon, the desktop launcher

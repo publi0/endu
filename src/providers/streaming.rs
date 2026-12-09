@@ -1771,6 +1771,16 @@ impl Connection {
             .map_err(|_| failure("Invalid streaming model options."))?;
         let keywords = streaming_keywords(model, vocabulary);
         let url = endpoint(model, &options, &keywords)?;
+        let host = url
+            .host_str()
+            .ok_or_else(|| failure("Invalid streaming endpoint."))?
+            .to_owned();
+        let port = url.port_or_known_default().unwrap_or(443);
+        let proxy = match super::proxy::resolve_for_url(&url) {
+            super::proxy::ProxyChoice::Direct => None,
+            super::proxy::ProxyChoice::Proxy(proxy) => Some(proxy),
+            super::proxy::ProxyChoice::Unsupported(msg) => return Err(failure(msg)),
+        };
         // Validation above is preflight. From credential resolution onward this
         // is an attempted provider request, even when authentication fails before
         // bytes reach the wire (the UI deliberately calls these attempts).
@@ -1790,16 +1800,6 @@ impl Connection {
             let (header, value) = authentication(model.provider, &key)?;
             request.headers_mut().insert(header, value);
         }
-        let host = url
-            .host_str()
-            .ok_or_else(|| failure("Invalid streaming endpoint."))?
-            .to_owned();
-        let port = url.port_or_known_default().unwrap_or(443);
-        let proxy = match super::proxy::resolve_for_url(&url) {
-            super::proxy::ProxyChoice::Direct => None,
-            super::proxy::ProxyChoice::Proxy(proxy) => Some(proxy),
-            super::proxy::ProxyChoice::Unsupported(msg) => return Err(failure(msg)),
-        };
         let (connect_host, connect_port) = match &proxy {
             Some(proxy) => (proxy.host.clone(), proxy.port),
             None => (host.clone(), port),

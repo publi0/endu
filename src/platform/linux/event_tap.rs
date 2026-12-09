@@ -558,6 +558,7 @@ fn run_xinput2_loop(
     trigger: Option<(OwnedFd, Receiver<super::control_socket::ControlTrigger>)>,
 ) {
     let mut poll_fds: Vec<libc::pollfd> = Vec::with_capacity(3);
+    let mut disconnected = false;
     loop {
         if hook.disconnected() {
             break;
@@ -592,6 +593,7 @@ fn run_xinput2_loop(
             }
             tracing::warn!(%err, "Linux XInput2 poll failed");
             hook.interrupted();
+            disconnected = true;
             break;
         }
         if poll_fds[0].revents & libc::POLLIN != 0 {
@@ -600,10 +602,12 @@ fn run_xinput2_loop(
         if poll_fds[1].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             tracing::warn!("Linux XInput2 connection closed");
             hook.interrupted();
+            disconnected = true;
             break;
         }
         if poll_fds[1].revents & libc::POLLIN != 0 && !xinput.drain(&hook) {
             hook.interrupted();
+            disconnected = true;
             break;
         }
         if let Some(slot) = trigger_slot
@@ -617,6 +621,12 @@ fn run_xinput2_loop(
         }
     }
     super::input_state::clear();
+    // If XInput2 disconnected (not an intentional shutdown), keep the control
+    // socket trigger loop alive so `endu toggle`/`endu cancel` still work.
+    if disconnected && let Some((trigger_fd, trigger_rx)) = trigger {
+        drop(xinput);
+        run_control_trigger_loop(hook, wake_fd, trigger_fd, trigger_rx);
+    }
 }
 
 fn run_control_trigger_loop(

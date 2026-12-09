@@ -7,8 +7,8 @@
 //!   `XI_RawKeyRelease` / `XI_RawButton*`, no `/dev/input` or `input` group).
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -195,26 +195,57 @@ impl ClipboardHandle {
     }
 }
 
-static CLIPBOARD: OnceLock<Option<ClipboardHandle>> = OnceLock::new();
+static CLIPBOARD: LazyLock<Mutex<Option<Arc<ClipboardHandle>>>> =
+    LazyLock::new(|| Mutex::new(None));
 
-fn clipboard_handle() -> Option<&'static ClipboardHandle> {
+fn clipboard_handle() -> Option<Arc<ClipboardHandle>> {
     if !has_display() {
         return None;
     }
-    CLIPBOARD.get_or_init(start_clipboard_worker).as_ref()
+    let mut guard = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(handle) = guard.as_ref() {
+        return Some(Arc::clone(handle));
+    }
+    let handle = Arc::new(start_clipboard_worker()?);
+    *guard = Some(Arc::clone(&handle));
+    Some(handle)
+}
+
+fn invalidate_clipboard_handle(stale: &Arc<ClipboardHandle>) {
+    let mut guard = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    if guard
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, stale))
+    {
+        *guard = None;
+    }
 }
 
 pub fn read_clipboard() -> Option<String> {
     let handle = clipboard_handle()?;
     let (tx, rx) = sync_channel(1);
-    handle
+    match handle
         .sender
         .lock()
         .ok()?
         .try_send(ClipboardCommand::Read(tx))
-        .ok()?;
+    {
+        Ok(()) => {}
+        Err(TrySendError::Disconnected(_)) => {
+            invalidate_clipboard_handle(&handle);
+            return None;
+        }
+        Err(TrySendError::Full(_)) => return None,
+    }
     handle.wake();
-    rx.recv_timeout(IPC_TIMEOUT).ok().flatten()
+    match rx.recv_timeout(IPC_TIMEOUT) {
+        Ok(value) => value,
+        Err(RecvTimeoutError::Disconnected) => {
+            invalidate_clipboard_handle(&handle);
+            None
+        }
+        Err(RecvTimeoutError::Timeout) => None,
+    }
 }
 
 pub fn write_clipboard(text: &str) -> bool {
@@ -222,15 +253,28 @@ pub fn write_clipboard(text: &str) -> bool {
         return false;
     };
     let (tx, rx) = sync_channel(1);
-    let sent = handle.sender.lock().ok().is_some_and(|s| {
-        s.try_send(ClipboardCommand::Write(text.to_owned(), tx))
-            .is_ok()
-    });
-    if !sent {
-        return false;
+    let send_res = handle
+        .sender
+        .lock()
+        .ok()
+        .map(|s| s.try_send(ClipboardCommand::Write(text.to_owned(), tx)));
+    match send_res {
+        Some(Ok(())) => {}
+        Some(Err(TrySendError::Disconnected(_))) => {
+            invalidate_clipboard_handle(&handle);
+            return false;
+        }
+        _ => return false,
     }
     handle.wake();
-    rx.recv_timeout(IPC_TIMEOUT).unwrap_or(false)
+    match rx.recv_timeout(IPC_TIMEOUT) {
+        Ok(ok) => ok,
+        Err(RecvTimeoutError::Disconnected) => {
+            invalidate_clipboard_handle(&handle);
+            false
+        }
+        Err(RecvTimeoutError::Timeout) => false,
+    }
 }
 
 pub fn clear_clipboard() -> bool {
@@ -238,16 +282,28 @@ pub fn clear_clipboard() -> bool {
         return false;
     };
     let (tx, rx) = sync_channel(1);
-    let sent = handle
+    let send_res = handle
         .sender
         .lock()
         .ok()
-        .is_some_and(|s| s.try_send(ClipboardCommand::Clear(tx)).is_ok());
-    if !sent {
-        return false;
+        .map(|s| s.try_send(ClipboardCommand::Clear(tx)));
+    match send_res {
+        Some(Ok(())) => {}
+        Some(Err(TrySendError::Disconnected(_))) => {
+            invalidate_clipboard_handle(&handle);
+            return false;
+        }
+        _ => return false,
     }
     handle.wake();
-    rx.recv_timeout(IPC_TIMEOUT).unwrap_or(false)
+    match rx.recv_timeout(IPC_TIMEOUT) {
+        Ok(ok) => ok,
+        Err(RecvTimeoutError::Disconnected) => {
+            invalidate_clipboard_handle(&handle);
+            false
+        }
+        Err(RecvTimeoutError::Timeout) => false,
+    }
 }
 
 struct ClipboardAtoms {

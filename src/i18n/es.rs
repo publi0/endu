@@ -1533,36 +1533,8 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Pegado automático en pausa. Usa Pegar último dictado en el\nmenú de la bandeja para insertar el texto en la app que elijas.",
     ),
     (
-        "Add a key in Providers, then choose its models in Models. Keys stay in Windows Credential Manager.",
-        "Añade una clave en Proveedores y elige sus modelos en Modelos. Las claves se quedan en el Administrador de credenciales de Windows.",
-    ),
-    (
-        "Keys added here are stored in Windows Credential Manager.",
-        "Las claves añadidas aquí se guardan en el Administrador de credenciales de Windows.",
-    ),
-    (
-        "Move to Credential Manager",
-        "Mover al Administrador de credenciales",
-    ),
-    (
-        "Stored in Windows Credential Manager, never in a file",
-        "Guardada en el Administrador de credenciales de Windows, nunca en un archivo",
-    ),
-    (
-        "Read from openrouter.json in plain text; moving it to Credential Manager is safer",
-        "Leída de openrouter.json en texto plano; moverla al Administrador de credenciales es más seguro",
-    ),
-    (
-        "Uses Windows Credential Manager",
-        "Usa el Administrador de credenciales de Windows",
-    ),
-    (
         "Pastes the most recent transcript again; also in the tray menu",
         "Vuelve a pegar la transcripción más reciente; también en el menú de la bandeja",
-    ),
-    (
-        "Top or bottom of the visible display area, clear of the taskbar.",
-        "Arriba o abajo del área visible de la pantalla, lejos de la barra de tareas.",
     ),
     (
         "Add a key in Providers, then choose its models in Models. Keys stay in the system keyring.",

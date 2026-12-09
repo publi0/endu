@@ -5,7 +5,7 @@
 <h1 align="center">endu</h1>
 
 <p align="center">
-  Ditado por atalho para macOS, para quem leva <i>speech to text</i> a sério.
+  Ditado por atalho para macOS e Linux, para quem leva <i>speech to text</i> a sério.
 </p>
 
 <p align="center">
@@ -130,14 +130,31 @@ permissões por conta própria.
 
 ### Linux (RHEL 9 / Rocky 9 / Ubuntu / Fedora — sem acesso root)
 
-Baixe o pacote `Endu-<versão>-linux-x64.tar.gz` na página de
-[Releases](https://github.com/publi0/endu/releases/latest) (compilado em EL9 com
-baseline `glibc 2.34`) e instale em espaço de usuário — **sem `sudo`** e sem
-precisar instalar `xclip`, `wl-clipboard` ou `xdotool`:
+Instale (ou atualize) diretamente da última [Release](https://github.com/publi0/endu/releases/latest)
+em espaço de usuário — **sem `sudo`** e sem precisar instalar `xclip`,
+`wl-clipboard` ou `xdotool` (compilado em EL9 com baseline `glibc 2.34`; funciona
+mesmo com `/tmp` montado como `noexec`):
 
-```sh
+```bash
+(
+  set -euo pipefail
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  url=$(curl -fsSL https://api.github.com/repos/publi0/endu/releases/latest \
+    | grep -Eo 'https://github\.com/publi0/endu/releases/download/[^"]+linux-x64\.tar\.gz' \
+    | head -n 1)
+  [ -n "$url" ] || { echo "Pacote Linux não encontrado na última release." >&2; exit 1; }
+  curl -fsSL "$url" -o "$tmp/endu.tar.gz"
+  tar -xzf "$tmp/endu.tar.gz" -C "$tmp"
+  sh "$tmp/install-linux.sh" --autostart
+)
+```
+
+Se preferir baixar o `.tar.gz` manualmente pelo navegador:
+
+```bash
 tmp=$(mktemp -d)
-tar -xzf ~/Downloads/Endu-<versão>-linux-x64.tar.gz -C "$tmp"
+tar -xzf ~/Downloads/Endu-*-linux-x64.tar.gz -C "$tmp"
 sh "$tmp/install-linux.sh" --autostart
 rm -rf "$tmp"
 ```

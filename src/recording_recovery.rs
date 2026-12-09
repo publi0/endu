@@ -635,7 +635,7 @@ impl RecordingRecovery {
         {
             let file = private_file(&temporary)?;
             let mut writer = hound::WavWriter::new(
-                file,
+                io::BufWriter::with_capacity(64 * 1024, file),
                 hound::WavSpec {
                     channels: 1,
                     sample_rate: SAMPLE_RATE,

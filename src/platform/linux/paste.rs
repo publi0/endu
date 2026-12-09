@@ -255,7 +255,8 @@ fn ready_to_post(pid: i32, control_ok: bool) -> Result<()> {
 fn send_return_raw() -> bool {
     if is_wayland() {
         super::uinput::send_return()
-            || run_status("wtype", &["-k", "Return"], None, IPC_TIMEOUT)
+            || (!super::util::is_gnome()
+                && run_status("wtype", &["-k", "Return"], None, IPC_TIMEOUT))
             || run_status("ydotool", &["key", "28:1", "28:0"], None, IPC_TIMEOUT)
     } else {
         super::x11::send_return()
@@ -270,17 +271,24 @@ fn send_return_raw() -> bool {
 }
 
 pub fn post_paste(pid: i32) -> Result<()> {
+    // Only inject Ctrl+V into a verified destination process; unidentified
+    // native Wayland windows fall back to leaving the transcript on the
+    // clipboard with a ready-to-paste notice.
+    if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
+        bail!("cannot verify the foreground process on this Wayland session before pasting");
+    }
     ready_to_post(pid, true)?;
     let ok = if is_wayland() {
         // Native /dev/uinput works on GNOME/Mutter (RHEL 9) without extra
-        // tools; fall back to wtype (wlroots) or ydotool.
+        // tools; fall back to wtype (wlroots, skipped on GNOME) or ydotool.
         super::uinput::send_ctrl_v()
-            || run_status(
-                "wtype",
-                &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
-                None,
-                IPC_TIMEOUT,
-            )
+            || (!super::util::is_gnome()
+                && run_status(
+                    "wtype",
+                    &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
+                    None,
+                    IPC_TIMEOUT,
+                ))
             || run_status(
                 "ydotool",
                 &["key", "29:1", "47:1", "47:0", "29:0"],

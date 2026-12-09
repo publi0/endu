@@ -39,6 +39,7 @@ fi
 if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
   rm -f "$XDG_RUNTIME_DIR/endu-control.sock"
 fi
+rm -rf "${TMPDIR:-/tmp}/endu-$(id -u)"
 
 shortcuts_helper=""
 if [ -f "$script_dir/setup-gnome-shortcuts.sh" ]; then
@@ -47,7 +48,9 @@ elif [ -f "$helper_dir/setup-gnome-shortcuts.sh" ]; then
   shortcuts_helper="$helper_dir/setup-gnome-shortcuts.sh"
 fi
 if [ -n "$shortcuts_helper" ]; then
-  sh "$shortcuts_helper" --remove || true
+  if ! sh "$shortcuts_helper" --remove; then
+    printf 'Warning: could not remove GNOME custom shortcuts (dconf may be locked by policy).\n' >&2
+  fi
 fi
 
 rm -f "$bin_dir/endu"

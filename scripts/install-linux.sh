@@ -103,16 +103,18 @@ mkdir -p "$bin_dir" "$app_dir" "$icon_dir" "$helper_dir"
 tmp_bin="$target.new.$$"
 cp "$source_dir/endu" "$tmp_bin"
 chmod 0755 "$tmp_bin"
-mv -f "$tmp_bin" "$target"
-tmp_bin=""
 
-# Smoke-test the installed binary right away so glibc / missing library /
-# noexec / fapolicyd issues surface with a clear error during installation.
-if ! version_out=$("$target" --version 2>&1); then
-  printf 'Warning: %s failed to start (%s).\n' "$target" "$version_out" >&2
-  printf 'Check that your home directory is executable (not mounted noexec) and that required system libraries (glibc >= 2.34, libasound, libxkbcommon, libvulkan) are present.\n' >&2
+# Smoke-test the staged binary BEFORE replacing any existing installation so
+# glibc / missing library / wrong architecture / noexec / fapolicyd failures
+# never clobber a previously working `endu` or leave a half-installed state.
+if ! version_out=$("$tmp_bin" --version 2>&1); then
+  printf 'Error: %s failed to start on %s (%s).\n' "$tmp_bin" "$(uname -m)" "$version_out" >&2
+  printf 'Check that %s is executable (not mounted noexec or blocked by fapolicyd) and that required system libraries (glibc >= 2.34, libasound, libxkbcommon, libvulkan) are present.\n' "$bin_dir" >&2
   exit 1
 fi
+
+mv -f "$tmp_bin" "$target"
+tmp_bin=""
 
 icon_value="audio-input-microphone"
 icon_src=""
