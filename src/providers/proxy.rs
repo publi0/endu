@@ -6,20 +6,34 @@
 //! from a desktop menu without shell env vars, falls back to GNOME's
 //! `org.gnome.system.proxy` settings (both `manual` and `auto` `.pac` URLs).
 
-use std::io::{Read, Write};
+use std::fmt;
+use std::io::{ErrorKind, Read, Write};
 
 use url::Url;
 
 /// Maximum bytes read when parsing an HTTP `CONNECT` proxy response header.
 const MAX_CONNECT_RESPONSE_BYTES: usize = 8 * 1024;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct ResolvedProxy {
     pub(crate) host: String,
     pub(crate) port: u16,
     /// Pre-formatted `Basic <base64>` value when the proxy URL includes
-    /// credentials. Never logged.
+    /// credentials. Never logged or printed in `Debug`.
     pub(crate) auth_header: Option<String>,
+}
+
+impl fmt::Debug for ResolvedProxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedProxy")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field(
+                "auth_header",
+                &self.auth_header.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// Returns `true` if `host` is a loopback address that must never be proxied.
@@ -31,8 +45,8 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Resolves an HTTP/HTTPS proxy for `target`, honoring `NO_PROXY` and skipping
-/// loopback targets. Used by live WebSocket streaming (`HTTP CONNECT`).
+/// Resolves a cleartext HTTP `CONNECT` proxy for `target`, honoring `NO_PROXY`
+/// and skipping loopback targets. Used by live WebSocket streaming.
 pub(crate) fn resolve_for_url(target: &Url) -> Option<ResolvedProxy> {
     if cfg!(test) {
         return None;
@@ -59,7 +73,8 @@ pub(crate) fn resolve_for_url(target: &Url) -> Option<ResolvedProxy> {
 
 /// On Linux, when no proxy environment variables are set (for example when Endu
 /// is launched from GNOME Activities rather than a shell), returns a `ureq`
-/// proxy resolved from GNOME GSettings (`manual` or `.pac` `auto`).
+/// proxy resolved from GNOME GSettings (`manual` or `.pac` `auto`), with
+/// `no_proxy` preserving loopback, `NO_PROXY`, and GNOME `ignore-hosts`.
 ///
 /// When proxy env vars *are* set, returns `None` so `ureq`'s built-in env proxy
 /// (including `NO_PROXY` matching) stays active.
@@ -67,16 +82,73 @@ pub(crate) fn ureq_fallback_proxy() -> Option<ureq::Proxy> {
     if cfg!(test) || has_any_proxy_env() {
         return None;
     }
+    if env_var_ci("NO_PROXY").is_some_and(|v| v.split(',').any(|e| e.trim() == "*")) {
+        return None;
+    }
     #[cfg(target_os = "linux")]
     {
         let probe = Url::parse("https://api.openai.com/").ok()?;
         let raw = resolve_gnome_proxy(&probe)?;
-        ureq::Proxy::new(&raw).ok()
+        build_ureq_proxy(&raw)
     }
     #[cfg(not(target_os = "linux"))]
     {
         None
     }
+}
+
+#[cfg(target_os = "linux")]
+fn build_ureq_proxy(raw: &str) -> Option<ureq::Proxy> {
+    let trimmed = raw.trim();
+    let normalized = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = Url::parse(&normalized).ok()?;
+    let protocol = match parsed.scheme() {
+        "http" => ureq::ProxyProtocol::Http,
+        "https" => ureq::ProxyProtocol::Https,
+        _ => return None,
+    };
+    let host = parsed
+        .host_str()?
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_owned();
+    let port = parsed.port_or_known_default().unwrap_or(8080);
+
+    let mut no_proxy_entries = vec![
+        "localhost".to_owned(),
+        "127.0.0.1".to_owned(),
+        "::1".to_owned(),
+    ];
+    if let Some(env_np) = env_var_ci("NO_PROXY") {
+        no_proxy_entries.push(env_np);
+    }
+    if let Some(ignore) = gsettings_get("org.gnome.system.proxy", "ignore-hosts") {
+        let normalized_ignore = ignore
+            .trim_start_matches("@as ")
+            .trim_matches(|c| c == '[' || c == ']')
+            .replace('\'', "");
+        if !normalized_ignore.trim().is_empty() {
+            no_proxy_entries.push(normalized_ignore);
+        }
+    }
+    let no_proxy = no_proxy_entries.join(",");
+
+    let mut builder = ureq::Proxy::builder(protocol)
+        .host(&host)
+        .port(port)
+        .no_proxy(&no_proxy);
+    if !parsed.username().is_empty() {
+        let user = percent_decode(parsed.username());
+        builder = builder.username(&user);
+    }
+    if let Some(pass) = parsed.password() {
+        let pass = percent_decode(pass);
+        builder = builder.password(&pass);
+    }
+    builder.build().ok()
 }
 
 fn has_any_proxy_env() -> bool {
@@ -102,9 +174,10 @@ fn env_proxy_for_scheme(scheme: &str) -> Option<String> {
     candidates.iter().find_map(|name| env_var_ci(name))
 }
 
-/// Parses a proxy string (`http://[user:pass@]host:port` or `host:port`) into a
-/// [`ResolvedProxy`]. Rejects non-HTTP proxy schemes (e.g. `socks5://`) for the
-/// HTTP `CONNECT` tunnel.
+/// Parses a cleartext HTTP proxy string (`http://[user:pass@]host:port` or
+/// `host:port`) into a [`ResolvedProxy`] for the `HTTP CONNECT` WebSocket
+/// tunnel. Rejects `https://` and `socks5://` proxies so credentials are never
+/// sent in cleartext to a TLS proxy.
 pub(crate) fn parse_proxy_url(raw: &str) -> Option<ResolvedProxy> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -116,10 +189,13 @@ pub(crate) fn parse_proxy_url(raw: &str) -> Option<ResolvedProxy> {
         format!("http://{trimmed}")
     };
     let parsed = Url::parse(&normalized).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if parsed.scheme() != "http" {
         return None;
     }
-    let host = parsed.host_str()?.to_owned();
+    let host = parsed
+        .host_str()?
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_owned();
     let port = parsed.port_or_known_default().unwrap_or(8080);
     let auth_header = if !parsed.username().is_empty() || parsed.password().is_some() {
         let user = percent_decode(parsed.username());
@@ -188,8 +264,8 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Evaluates standard `NO_PROXY` rules (`*`, exact host, `.domain`, `domain`,
-/// optional `:port`).
+/// Evaluates standard `NO_PROXY` and GNOME `ignore-hosts` rules (`*`, exact
+/// host, `.domain`, `*.domain`, `domain`, optional `:port`).
 pub(crate) fn host_matches_no_proxy(host: &str, port: u16, no_proxy: &str) -> bool {
     let host = host
         .trim_matches(|c| c == '[' || c == ']')
@@ -202,11 +278,21 @@ pub(crate) fn host_matches_no_proxy(host: &str, port: u16, no_proxy: &str) -> bo
         if entry == "*" {
             return true;
         }
-        let (pattern_host, pattern_port) = match entry.rsplit_once(':') {
-            Some((h, p)) if !h.contains(':') && p.parse::<u16>().is_ok() => {
-                (h, p.parse::<u16>().ok())
+        let (pattern_host, pattern_port) = if let Some(rest) = entry.strip_prefix('[') {
+            match rest.split_once(']') {
+                Some((h, after)) => {
+                    let p = after.strip_prefix(':').and_then(|s| s.parse::<u16>().ok());
+                    (h, p)
+                }
+                None => (entry, None),
             }
-            _ => (entry, None),
+        } else {
+            match entry.rsplit_once(':') {
+                Some((h, p)) if !h.contains(':') && p.parse::<u16>().is_ok() => {
+                    (h, p.parse::<u16>().ok())
+                }
+                _ => (entry, None),
+            }
         };
         if let Some(expected_port) = pattern_port
             && expected_port != port
@@ -215,6 +301,7 @@ pub(crate) fn host_matches_no_proxy(host: &str, port: u16, no_proxy: &str) -> bo
         }
         let pattern = pattern_host
             .trim_matches(|c| c == '[' || c == ']')
+            .trim_start_matches("*.")
             .trim_start_matches('.')
             .to_ascii_lowercase();
         if pattern.is_empty() {
@@ -232,9 +319,8 @@ pub(crate) fn host_matches_no_proxy(host: &str, port: u16, no_proxy: &str) -> bo
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_pac_proxy(pac_body: &str) -> Option<String> {
     for line in pac_body.lines() {
-        let code = line.split("//").next().unwrap_or("");
         for quote in ['"', '\''] {
-            let mut rest = code;
+            let mut rest = line;
             while let Some(start) = rest.find(quote) {
                 let after = &rest[start + 1..];
                 let Some(end) = after.find(quote) else {
@@ -273,7 +359,11 @@ fn parse_pac_return_string(value: &str) -> Option<String> {
                 "http"
             };
             let candidate = format!("{scheme}://{addr}");
-            if parse_proxy_url(&candidate).is_some() {
+            if Url::parse(&candidate)
+                .ok()
+                .and_then(|u| u.host_str().map(|_| ()))
+                .is_some()
+            {
                 return Some(candidate);
             }
         }
@@ -281,8 +371,11 @@ fn parse_pac_return_string(value: &str) -> Option<String> {
     None
 }
 
-/// Establishes an HTTP `CONNECT` tunnel over `stream` to `target_host:target_port`.
-/// Credentials in `auth_header` are never included in errors or logs.
+/// Establishes an HTTP `CONNECT` tunnel over `stream` to
+/// `target_host:target_port`. Retries on `WouldBlock`/`Interrupted` so
+/// `SocketIo`'s 1s `read_interval` does not abort slow corporate proxies before
+/// `deadline` expires. Credentials in `auth_header` are never included in
+/// errors or logs.
 pub(crate) fn http_connect_tunnel<S: Read + Write>(
     stream: &mut S,
     target_host: &str,
@@ -317,6 +410,9 @@ pub(crate) fn http_connect_tunnel<S: Read + Write>(
                     break;
                 }
             }
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                continue;
+            }
             Err(_) => return Err("Could not read HTTP CONNECT response from proxy."),
         }
     }
@@ -348,48 +444,64 @@ pub(crate) fn parse_connect_status(response: &[u8]) -> Result<(), &'static str> 
 }
 
 #[cfg(target_os = "linux")]
+fn origin_key(target: &Url) -> Option<String> {
+    let scheme = match target.scheme() {
+        "wss" => "https",
+        "ws" => "http",
+        other => other,
+    };
+    let host = target.host_str()?;
+    Some(match target.port() {
+        Some(port) => format!("{scheme}://{host}:{port}/"),
+        None => format!("{scheme}://{host}/"),
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn resolve_gnome_proxy(target: &Url) -> Option<String> {
-    use std::sync::Mutex;
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
 
     const CACHE_TTL: Duration = Duration::from_secs(60);
-    static GNOME_PROXY_CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    static GNOME_PROXY_CACHE: LazyLock<Mutex<HashMap<String, (Instant, Option<String>)>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
 
+    let origin = origin_key(target)?;
     let cached = {
         let guard = GNOME_PROXY_CACHE.lock().ok()?;
         guard
-            .as_ref()
+            .get(&origin)
             .filter(|(at, _)| at.elapsed() < CACHE_TTL)
             .map(|(_, val)| val.clone())
     };
     if let Some(result) = cached {
         return result;
     }
-    let resolved = probe_gnome_proxy(target);
+    let resolved = probe_gnome_proxy(target, &origin);
     if let Ok(mut guard) = GNOME_PROXY_CACHE.lock() {
-        *guard = Some((Instant::now(), resolved.clone()));
+        if guard.len() >= 32 {
+            guard.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
+        }
+        guard.insert(origin, (Instant::now(), resolved.clone()));
     }
     resolved
 }
 
 #[cfg(target_os = "linux")]
-fn probe_gnome_proxy(target: &Url) -> Option<String> {
+fn probe_gnome_proxy(target: &Url, origin: &str) -> Option<String> {
     use std::time::Duration;
 
-    // 1. If libproxy's `proxy` CLI is installed, it evaluates GNOME GSettings
-    //    and PAC JavaScript natively.
-    let probe_url = match target.scheme() {
-        "wss" => target.as_str().replacen("wss://", "https://", 1),
-        "ws" => target.as_str().replacen("ws://", "http://", 1),
-        _ => target.as_str().to_owned(),
-    };
-    if let Some(out) = run_helper("proxy", &[&probe_url], Duration::from_secs(2)) {
+    // 1. If libproxy's `proxy` CLI is installed, pass only the origin (never
+    //    query params such as vocabulary keyterms) so it evaluates GNOME
+    //    GSettings and PAC JavaScript natively.
+    if let Some(out) = run_helper("proxy", &[origin], Duration::from_secs(2)) {
         for token in out.split_whitespace() {
             if token.starts_with("direct://") {
                 return None;
             }
             if (token.starts_with("http://") || token.starts_with("https://"))
-                && parse_proxy_url(token).is_some()
+                && Url::parse(token).is_ok()
             {
                 return Some(token.to_owned());
             }
@@ -498,7 +610,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_proxy_urls_and_basic_auth() {
+    fn parses_proxy_urls_and_basic_auth_and_rejects_tls_or_socks() {
         let simple = parse_proxy_url("proxy.corp.local:8080").unwrap();
         assert_eq!(simple.host, "proxy.corp.local");
         assert_eq!(simple.port, 8080);
@@ -511,18 +623,27 @@ mod tests {
             authed.auth_header.as_deref(),
             Some("Basic YWxpY2U6c0BjcmV0")
         );
+        assert!(!format!("{authed:?}").contains("YWxpY2U6c0BjcmV0"));
 
+        let ipv6 = parse_proxy_url("http://[::1]:8080").unwrap();
+        assert_eq!(ipv6.host, "::1");
+        assert_eq!(ipv6.port, 8080);
+
+        // Cleartext CONNECT must not send credentials to an https:// proxy.
+        assert!(parse_proxy_url("https://gw.skyhigh.cloud:8443").is_none());
         assert!(parse_proxy_url("socks5://127.0.0.1:1080").is_none());
         assert!(parse_proxy_url("").is_none());
     }
 
     #[test]
-    fn matches_no_proxy_rules() {
-        let rules = "localhost, 127.0.0.1, .corp.internal, api.example.com:8443";
+    fn matches_no_proxy_rules_including_wildcards_and_ipv6() {
+        let rules = "localhost, 127.0.0.1, *.corp.internal, [::1]:8080, api.example.com:8443";
         assert!(host_matches_no_proxy("localhost", 443, rules));
         assert!(host_matches_no_proxy("git.corp.internal", 443, rules));
         assert!(host_matches_no_proxy("corp.internal", 443, rules));
         assert!(!host_matches_no_proxy("evilcorp.internal", 443, rules));
+        assert!(host_matches_no_proxy("::1", 8080, rules));
+        assert!(!host_matches_no_proxy("::1", 443, rules));
         assert!(host_matches_no_proxy("api.example.com", 8443, rules));
         assert!(!host_matches_no_proxy("api.example.com", 443, rules));
         assert!(host_matches_no_proxy("anything.com", 443, "*"));
@@ -530,13 +651,7 @@ mod tests {
 
     #[test]
     fn parses_corporate_and_skyhigh_pac_files() {
-        let pac = r#"
-            function FindProxyForURL(url, host) {
-                if (isPlainHostName(host)) return "DIRECT";
-                // Skyhigh Web Gateway
-                return "PROXY gate.skyhigh.cloud:8080; PROXY backup.corp:8080; DIRECT";
-            }
-        "#;
+        let pac = r#"function FindProxyForURL(url,host){if(shExpMatch(url,"http://intranet/*"))return "DIRECT";return "PROXY gate.skyhigh.cloud:8080; DIRECT";}"#;
         assert_eq!(
             parse_pac_proxy(pac).as_deref(),
             Some("http://gate.skyhigh.cloud:8080")
@@ -544,6 +659,51 @@ mod tests {
         assert_eq!(
             parse_pac_proxy("function FindProxyForURL() { return 'DIRECT'; }"),
             None
+        );
+    }
+
+    #[test]
+    fn connect_tunnel_retries_would_block_until_200_ok() {
+        struct FlakyStream {
+            written: Vec<u8>,
+            response: Vec<u8>,
+            pos: usize,
+            yielded_would_block: bool,
+        }
+        impl Write for FlakyStream {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.written.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Read for FlakyStream {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.yielded_would_block {
+                    self.yielded_would_block = true;
+                    return Err(std::io::Error::from(ErrorKind::WouldBlock));
+                }
+                if self.pos >= self.response.len() {
+                    return Ok(0);
+                }
+                buf[0] = self.response[self.pos];
+                self.pos += 1;
+                Ok(1)
+            }
+        }
+        let mut stream = FlakyStream {
+            written: Vec::new(),
+            response: b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec(),
+            pos: 0,
+            yielded_would_block: false,
+        };
+        assert!(http_connect_tunnel(&mut stream, "api.deepgram.com", 443, None).is_ok());
+        assert!(stream.yielded_would_block);
+        assert!(
+            String::from_utf8_lossy(&stream.written)
+                .starts_with("CONNECT api.deepgram.com:443 HTTP/1.1\r\n")
         );
     }
 
