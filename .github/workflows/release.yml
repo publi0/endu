@@ -238,7 +238,9 @@ jobs:
   finalize:
     needs: [plan, release, release-linux]
     if: needs.plan.outputs.needed == 'true'
-    runs-on: ubuntu-latest
+    # Verifying the signed macOS archive needs ditto/codesign, so this
+    # short job runs on macOS like the release job does.
+    runs-on: macos-26
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
