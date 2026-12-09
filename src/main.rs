@@ -1,10 +1,3 @@
-// Release builds on Windows are GUI programs, without a console window;
-// command-line use attaches to the terminal that started them.
-#![cfg_attr(
-    all(target_os = "windows", not(debug_assertions)),
-    windows_subsystem = "windows"
-)]
-
 #[macro_use]
 mod i18n;
 mod app_paths;

@@ -3,7 +3,7 @@
 //! description each platform paints (`HudFrame`, the Metal shader's
 //! uniforms on macOS, a CPU rasterizer on Windows).
 
-#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};

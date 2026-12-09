@@ -3797,15 +3797,8 @@ mod tests {
                 connect_happy_eyeballs(&ordered, deadline, &control, Duration::from_secs(5))
                     .unwrap();
             assert_eq!(stream.peer_addr().unwrap(), v4_addr);
-            // Windows loopback TCP refusal waits through a ~2s SYN retry before
-            // returning WSAECONNREFUSED, still well below the 5s stagger timer.
-            let max_refusal = if cfg!(target_os = "windows") {
-                Duration::from_secs(4)
-            } else {
-                Duration::from_secs(2)
-            };
             assert!(
-                started.elapsed() < max_refusal,
+                started.elapsed() < Duration::from_secs(2),
                 "immediate IPv6 refusal should not wait for the stagger timer"
             );
         }

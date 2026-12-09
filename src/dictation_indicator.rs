@@ -1,7 +1,7 @@
 //! What the dictation HUD shows, as events from the listener and pipeline.
 //! The HUD itself is drawn by the platform (`DictationIndicatorUi`).
 
-#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::sync::mpsc::{self, Receiver, Sender};
 

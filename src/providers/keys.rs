@@ -134,19 +134,13 @@ pub fn api_key(provider: Provider, config: &Config) -> Result<String> {
 }
 
 pub(crate) fn unavailable_message(provider: &str) -> String {
-    #[cfg(target_os = "windows")]
-    {
-        format!(
-            "Windows Credential Manager did not allow Endu to read the {provider} key. Open Providers and press Test to check access."
-        )
-    }
     #[cfg(target_os = "linux")]
     {
         format!(
             "The system keyring did not allow Endu to read the {provider} key. Unlock your keyring and press Test in Providers."
         )
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(target_os = "linux"))]
     {
         format!(
             "macOS did not allow Endu to read the {provider} key. Open Providers and press Test to allow access."

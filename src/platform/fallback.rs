@@ -1,12 +1,9 @@
-#![cfg_attr(
-    any(target_os = "windows", target_os = "linux"),
-    allow(dead_code, unused_imports)
-)]
+#![cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
 
 //! The `platform` API on targets without a native port yet. Each item keeps
 //! the macOS signature and does the least surprising thing: report nothing
-//! special, change nothing, or fail with a clear error. A Windows or Linux
-//! port replaces this file with a real module; nothing here ships.
+//! special, change nothing, or fail with a clear error. The Linux port
+//! replaces items from this file with real modules.
 
 pub mod app {
     use std::collections::HashMap;

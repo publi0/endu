@@ -2,10 +2,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => {}
-        Ok("windows") => return embed_windows_resources(),
-        _ => return,
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
     }
     let output = Command::new("xcode-select")
         .arg("-p")
@@ -24,27 +22,6 @@ fn main() {
         );
         println!("cargo:rustc-link-arg=-Wl,-rpath,{swift_runtime}");
     }
-}
-
-/// The executable's icon and version. GPUI embeds the manifest.
-fn embed_windows_resources() {
-    for file in ["endu.rc", "endu.ico"] {
-        println!("cargo:rerun-if-changed=resources/windows/{file}");
-    }
-    let part = |name: &str| {
-        let value = std::env::var(name).expect("Cargo sets the package version");
-        format!("{}={value}", name.replace("CARGO_PKG_VERSION", "ENDU"))
-    };
-    let version = std::env::var("CARGO_PKG_VERSION").expect("Cargo sets the package version");
-    let macros = [
-        part("CARGO_PKG_VERSION_MAJOR"),
-        part("CARGO_PKG_VERSION_MINOR"),
-        part("CARGO_PKG_VERSION_PATCH"),
-        format!("ENDU_VERSION={version}"),
-    ];
-    embed_resource::compile("resources/windows/endu.rc", &macros)
-        .manifest_optional()
-        .expect("could not embed the Windows resources");
 }
 
 fn compile_permission_guide() {

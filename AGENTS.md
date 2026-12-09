@@ -21,9 +21,9 @@ Deleted on purpose; do not reintroduce them or seams for them: local models,
 voice commands, Voice Action, Modes and OpenCode, meetings, the local API and
 SDK, and the native Microsoft provider.
 
-Windows and then Linux are being added on the same Rust core and GPUI
-interface. Until each port ships, macOS is the only supported platform and
-its behaviour is the reference.
+Supported platforms on `main` are macOS (the reference) and Linux (zero-root
+RHEL 9 / EL9 and desktop Linux), sharing the same Rust core and GPUI
+interface. Windows support lives on the separate `windows-port` branch.
 
 ## Architecture
 
@@ -32,13 +32,11 @@ Only modules whose name does not say enough:
 - `listener`: the hotkey control loop; owns the shortcut machine, the
   microphone timeline and the pipeline.
 - `platform`: every operating-system service the portable modules use, behind
-  one API. `platform/macos` is the shipped implementation; `platform/windows`
-  is the port (not yet validated on Windows), taking what it lacks from
-  `fallback`, which keeps every other target compiling with conservative
-  behaviour. Portable modules never call OS APIs directly; a new native need
-  gets a `platform` item on every target. Windows key codes and flags are
-  translated into the macOS ones (`windows/keymap`); its pure translation
-  and HUD painting run in the macOS test suite too.
+  one API. `platform/macos` is the reference implementation and
+  `platform/linux` is the Linux implementation (taking what it lacks from
+  `fallback`). Portable modules never call OS APIs directly; a new native need
+  gets a `platform` item on every target. Linux key codes and parsers
+  (`linux/keymap`, `linux/parsers`) run in the macOS test suite too.
 - `suppression`: input events and the dictation-hotkey state machine; the
   macOS event tap behind `InputMonitor` is `platform::event_tap`.
 - `dictation_audio`: the authoritative microphone timeline, stream lifecycle
@@ -271,10 +269,7 @@ scripts/check-local.sh
 
 It must pass. It runs `cargo fmt --check`, `cargo clippy --all-targets -D
 warnings`, the full `cargo test` suite, shell syntax checks, the Python
-script tests and `git diff --check`, and for `x86_64-pc-windows-gnu` runs
-Clippy with `-D warnings` and links the binary and its tests when
-`cargo-zigbuild`, `mingw-w64` and that target are installed (it says when it
-skips). Nothing runs the Windows build here. Use `--release` only when changing
+script tests and `git diff --check`. Use `--release` only when changing
 release optimization or mode-dependent behaviour, or chasing a release-only
 regression.
 
@@ -301,9 +296,9 @@ cargo run -- preview <pane>  # settings, microphone, models, providers,
                              # onboarding, dictation-hud, paste-notice
 ```
 
-Only macOS builds the app here. On Windows, `scripts/package-windows.ps1`
-builds `Endu-<version>-windows-x64.zip` and `scripts/install-windows.ps1`
-installs or updates it (`docs/windows.md`). Previews never touch real
+Only macOS builds the macOS app bundle here. On Linux, `scripts/package-linux.sh`
+builds `Endu-<version>-linux-x64.tar.gz` and `scripts/install-linux.sh`
+installs or updates it without root (`docs/linux.md`). Previews never touch real
 configuration, credentials or the network; preview Retry uses fixtures.
 
 ## GitHub: releases only

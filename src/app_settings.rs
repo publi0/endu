@@ -963,7 +963,7 @@ pub fn paste_last_binding() -> Option<HotkeyBinding> {
 }
 
 /// The saved dictation shortcut, for the menu bar status line.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn dictation_binding() -> Option<HotkeyBinding> {
     DICTATION_BINDING
         .read()
