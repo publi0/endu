@@ -1087,6 +1087,10 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Falló la conexión de red con la API. Revisa tu conexión a internet; un firewall o proxy corporativo puede estar bloqueando este host.",
     ),
     (
+        "Endu was still transcribing earlier dictations when this recording finished, so it was saved here instead of being sent.",
+        "Endu todavía estaba transcribiendo dictados anteriores cuando esta grabación terminó, así que se guardó aquí en lugar de enviarse.",
+    ),
+    (
         "The requested model or API endpoint was not found (HTTP 404).",
         "No se encontró el modelo o el endpoint de la API (HTTP 404).",
     ),

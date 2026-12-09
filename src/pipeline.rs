@@ -138,13 +138,13 @@ impl TranscriptionQueue {
         }
     }
 
-    fn try_push(&self, job: TranscriptionJob) -> Result<(), &'static str> {
+    fn try_push(&self, job: TranscriptionJob) -> Result<(), (TranscriptionJob, &'static str)> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.1 {
-            return Err("dictation worker is unavailable");
+            return Err((job, "dictation worker is unavailable"));
         }
         if guard.0.len() >= TRANSCRIPTION_QUEUE_CAPACITY {
-            return Err("dictation queue is full");
+            return Err((job, "dictation queue is full"));
         }
         guard.0.push_back(job);
         self.available.notify_one();
@@ -580,25 +580,42 @@ impl DictationWorker {
             .map_or_else(crate::vocabulary::Snapshot::current, |live| {
                 live.vocabulary.clone()
             });
-        self.transcription_jobs
-            .try_push(TranscriptionJob {
-                job_id,
-                control: control.clone(),
-                submitted_at: Instant::now(),
-                options: PasteOptions {
-                    submit_after_paste,
-                    post_processing: crate::post_processing::Preferences::current(),
-                    preserve_name_case: false,
-                },
-                clip,
-                vocabulary,
-                context,
-            })
-            .map(|()| {
+        let pushed = self.transcription_jobs.try_push(TranscriptionJob {
+            job_id,
+            control: control.clone(),
+            submitted_at: Instant::now(),
+            options: PasteOptions {
+                submit_after_paste,
+                post_processing: crate::post_processing::Preferences::current(),
+                preserve_name_case: false,
+            },
+            clip,
+            vocabulary,
+            context,
+        });
+        match pushed {
+            Ok(()) => {
                 state.next_sequence += 1;
                 state.jobs.insert(job_id, control);
-                job_id
-            })
+                Ok(job_id)
+            }
+            Err((rejected, message)) => {
+                // Never lose finished speech just because earlier dictations
+                // are still transcribing: keep it for a manual Retry. The
+                // save writes files, so it runs after the state lock drops.
+                drop(state);
+                if let Some(recovery) = &self.recovery {
+                    let application = rejected.context.application.clone();
+                    let samples = rejected.clip.into_transcription_samples();
+                    if message == "dictation queue is full" {
+                        recovery.save_queue_full(&samples, application.as_deref());
+                    } else {
+                        recovery.save_untranscribed(&samples, application.as_deref());
+                    }
+                }
+                Err(message)
+            }
+        }
     }
 
     /// Capture the clipboard ahead of the first paste while nothing is queued.
@@ -2561,6 +2578,67 @@ mod tests {
             crate::recording_recovery::RecoveryStatus::Recovered
         );
         assert_eq!(entries[0].text.as_deref(), Some("kept at shutdown"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_clip_rejected_by_a_full_transcription_queue_is_kept_for_retry() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-queue-full-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let recovery =
+            crate::recording_recovery::RecordingRecovery::open(directory.join("recovery")).unwrap();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let worker = DictationWorker::start_with_recovery(
+            Arc::default(),
+            None,
+            Some(recovery.clone()),
+            move |_, _, _, _, _, _| {
+                let _ = started_tx.send(());
+                let _ = release_rx.lock().unwrap().recv_timeout(TEST_TIMEOUT);
+                (Ok(test_transcription("done")), None)
+            },
+            move || Box::new(move |_, _, _, _, _| Ok(PasteOutcome::Pasted)),
+        );
+        let clip = |app: &str| {
+            (
+                DictationClip::from_samples(vec![0.1; 1_600]),
+                ContextSnapshot {
+                    application: Some(app.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        // One in-flight job (blocked in the closure) plus a full queue.
+        let (first, first_context) = clip("FirstApp");
+        worker.transcribe(first, first_context, None).unwrap();
+        started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+        for index in 0..TRANSCRIPTION_QUEUE_CAPACITY {
+            let (queued, queued_context) = clip(&format!("QueuedApp{index}"));
+            worker.transcribe(queued, queued_context, None).unwrap();
+        }
+        let (overflow, overflow_context) = clip("OverflowApp");
+        assert!(worker.transcribe(overflow, overflow_context, None).is_err());
+
+        let entries = recovery.entries("OverflowApp");
+        assert_eq!(entries.len(), 1, "rejected clip must be recoverable");
+        assert_eq!(
+            entries[0].status,
+            crate::recording_recovery::RecoveryStatus::Failed
+        );
+
+        for _ in 0..=TRANSCRIPTION_QUEUE_CAPACITY {
+            let _ = release_tx.send(());
+        }
+        drop(worker);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

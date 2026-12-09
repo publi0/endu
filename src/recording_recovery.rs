@@ -971,6 +971,21 @@ impl RecordingRecovery {
         self.finish_failure(entry, t("Endu quit before this recording was transcribed."));
     }
 
+    /// Keeps a finished recording the transcription queue had no room for,
+    /// as a failed entry for a manual Retry instead of losing the speech.
+    pub fn save_queue_full(&self, samples: &[f32], application: Option<&str>) {
+        let entry = self.begin(samples, application);
+        let _active = ActiveAttempt {
+            store: self.clone(),
+            id: entry.id.clone(),
+            retry: false,
+        };
+        self.finish_failure(
+            entry,
+            t("Endu was still transcribing earlier dictations when this recording finished, so it was saved here instead of being sent."),
+        );
+    }
+
     /// Retries a failed recording using either the current Models chain (`None`)
     /// or a one-off batch-capable model override (`Some(model_id)`) without
     /// modifying `openrouter.json`.
