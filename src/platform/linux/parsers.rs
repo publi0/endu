@@ -261,6 +261,45 @@ pub fn autostart_desktop_enabled(content: &str, executable: &str) -> bool {
     exec_matches
 }
 
+/// Checks whether `keycode` is currently marked pressed in an X11
+/// `QueryKeymap` 32-byte bitset.
+pub fn x11_keymap_contains(keys: &[u8; 32], keycode: u8) -> bool {
+    let byte = usize::from(keycode / 8);
+    let bit = keycode % 8;
+    (keys[byte] & (1u8 << bit)) != 0
+}
+
+/// Finds the X11 keycode whose keysym mapping contains `target_keysym`,
+/// preferring an unshifted (column 0) match over shifted levels so layouts
+/// never pick an accidental shifted alias.
+pub fn find_keycode_in_keysyms(
+    min_keycode: u8,
+    keysyms_per_keycode: usize,
+    keysyms: &[u32],
+    target_keysym: u32,
+) -> Option<u8> {
+    if keysyms_per_keycode == 0 {
+        return None;
+    }
+    let count = keysyms.len() / keysyms_per_keycode;
+    let mut fallback = None;
+    for offset in 0..count {
+        let start = offset * keysyms_per_keycode;
+        let end = start + keysyms_per_keycode;
+        let row = &keysyms[start..end];
+        let Some(keycode) = min_keycode.checked_add(u8::try_from(offset).ok()?) else {
+            break;
+        };
+        if row.first() == Some(&target_keysym) {
+            return Some(keycode);
+        }
+        if fallback.is_none() && row.contains(&target_keysym) {
+            fallback = Some(keycode);
+        }
+    }
+    fallback
+}
+
 /// Parses field 22 (`starttime`) from `/proc/<pid>/stat`, safely handling
 /// process names (`comm`) containing spaces or parentheses.
 pub fn parse_proc_stat_starttime(stat: &str) -> Option<u64> {
@@ -547,6 +586,26 @@ eDP-1 connected 1920x1080+1920+0 (normal) 309mm x 174mm";
         let stat = "1234 (Web Content (1)) S 100 1234 1234 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 4 0 9876543 1000 50";
         assert_eq!(parse_proc_stat_starttime(stat), Some(9_876_543));
         assert_eq!(parse_proc_stat_starttime("malformed"), None);
+    }
+
+    #[test]
+    fn x11_keymap_and_keysym_lookup_prefer_unshifted_and_decode_bits() {
+        let mut keys = [0u8; 32];
+        // Keycode 37 (Ctrl_L): byte 4, bit 5. Keycode 55 (v): byte 6, bit 7.
+        keys[4] |= 1 << 5;
+        keys[6] |= 1 << 7;
+        assert!(x11_keymap_contains(&keys, 37));
+        assert!(x11_keymap_contains(&keys, 55));
+        assert!(!x11_keymap_contains(&keys, 36));
+        assert!(!x11_keymap_contains(&keys, 0));
+
+        // Keycode 8 has target 0x76 in column 1 (shifted), keycode 9 has 0x76 in column 0.
+        let keysyms = [0x61, 0x76, 0x76, 0x56];
+        assert_eq!(find_keycode_in_keysyms(8, 2, &keysyms, 0x76), Some(9));
+        // Falls back to shifted match when no unshifted entry exists.
+        assert_eq!(find_keycode_in_keysyms(8, 2, &keysyms, 0x56), Some(9));
+        assert_eq!(find_keycode_in_keysyms(8, 2, &keysyms, 0xffff), None);
+        assert_eq!(find_keycode_in_keysyms(8, 0, &keysyms, 0x76), None);
     }
 
     #[test]

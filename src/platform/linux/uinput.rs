@@ -128,9 +128,10 @@ impl VirtualKeyboard {
         if v_down {
             thread::sleep(Duration::from_millis(8));
         }
-        // Always release both keys without short-circuiting so Ctrl never
-        // remains stuck on the virtual device after a partial write error.
+        // Always release both keys with spacing and without short-circuiting so
+        // Ctrl never remains stuck on the virtual device after a partial write.
         let v_up = !v_down || (self.emit(EV_KEY, KEY_V, 0) & self.sync());
+        thread::sleep(Duration::from_millis(8));
         let ctrl_up = self.emit(EV_KEY, KEY_LEFTCTRL, 0) & self.sync();
         v_down && v_up && ctrl_up
     }

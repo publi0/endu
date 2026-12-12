@@ -235,15 +235,15 @@ fn command_in_path(name: &str) -> bool {
     std::env::split_paths(&path).any(|dir| dir.join(name).is_file())
 }
 
-/// Waits for Shift, Alt, Super (and Ctrl unless `control_ok`) to be released,
-/// then verifies the destination process is still focused.
-fn ready_to_post(pid: i32, control_ok: bool) -> Result<()> {
-    let blocked_mask = SHIFT_KEY_MASK
-        | OPTION_KEY_MASK
-        | COMMAND_KEY_MASK
-        | if control_ok { 0 } else { CONTROL_KEY_MASK };
+/// Waits for Shift, Alt, Super, and Ctrl to be released (checking both the
+/// input monitor and, on Xorg, the X server's live `QueryKeymap`), then
+/// verifies the destination process is still focused.
+fn ready_to_post(pid: i32) -> Result<()> {
+    let blocked_mask = SHIFT_KEY_MASK | OPTION_KEY_MASK | COMMAND_KEY_MASK | CONTROL_KEY_MASK;
     let started = Instant::now();
-    while (super::input_state::hid_flags() & blocked_mask) != 0 {
+    while (super::input_state::hid_flags() & blocked_mask) != 0
+        || (!is_wayland() && super::x11::any_modifier_pressed())
+    {
         if started.elapsed() >= MODIFIER_RELEASE_DEADLINE {
             bail!("modifier keys stayed held; refusing to post output");
         }
@@ -277,7 +277,7 @@ pub fn post_paste(pid: i32) -> Result<()> {
     if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
         bail!("cannot verify the foreground process on this Wayland session before pasting");
     }
-    ready_to_post(pid, true)?;
+    ready_to_post(pid)?;
     let ok = if is_wayland() {
         // Native /dev/uinput works on GNOME/Mutter (RHEL 9) without extra
         // tools; fall back to wtype (wlroots, skipped on GNOME) or ydotool.
@@ -320,7 +320,7 @@ pub fn post_return(pid: i32) -> Result<()> {
     if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
         bail!("cannot verify the foreground process on this Wayland session before sending Return");
     }
-    ready_to_post(pid, false)?;
+    ready_to_post(pid)?;
     if send_return_raw() {
         Ok(())
     } else {
@@ -332,7 +332,7 @@ pub fn type_text(text: &str, pid: i32) -> Result<()> {
     if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
         bail!("cannot verify the foreground process on this Wayland session before typing");
     }
-    ready_to_post(pid, false)?;
+    ready_to_post(pid)?;
     for line in text.split_inclusive('\n') {
         let (segment, newline) = match line.strip_suffix('\n') {
             Some(segment) => (segment.strip_suffix('\r').unwrap_or(segment), true),

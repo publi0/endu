@@ -30,13 +30,39 @@ use crate::audio::CaptureInstant;
 use crate::suppression::InputEvent;
 use crate::suppression::hook::InputHook;
 
+const XK_SHIFT_L: u32 = 0xffe1;
+const XK_SHIFT_R: u32 = 0xffe2;
 const XK_CONTROL_L: u32 = 0xffe3;
+const XK_CONTROL_R: u32 = 0xffe4;
+const XK_ALT_L: u32 = 0xffe9;
+const XK_ALT_R: u32 = 0xffea;
+const XK_SUPER_L: u32 = 0xffeb;
+const XK_SUPER_R: u32 = 0xffec;
+const XK_ISO_LEVEL3_SHIFT: u32 = 0xfe03;
 const XK_V: u32 = 0x0076;
 const XK_RETURN: u32 = 0xff0d;
 /// Standard Linux evdev + 8 X11 keycode fallbacks when mapping lookup fails.
 const FALLBACK_KEYCODE_CTRL_L: u8 = 37;
 const FALLBACK_KEYCODE_V: u8 = 55;
 const FALLBACK_KEYCODE_RETURN: u8 = 36;
+/// Spacing between synthetic XTEST key press/release transitions so Xorg and
+/// target clients process modifiers and keys cleanly without stuck state.
+const XTEST_KEY_STEP_DELAY: Duration = Duration::from_millis(12);
+const XTEST_RELEASE_SETTLE_DELAY: Duration = Duration::from_millis(4);
+const XTEST_UNSTICK_RETRY_DELAY: Duration = Duration::from_millis(10);
+const XTEST_UNSTICK_RETRIES: usize = 3;
+/// Modifier keysyms checked in Xorg's live `QueryKeymap` before injecting.
+const MODIFIER_KEYSYMS: [u32; 9] = [
+    XK_SHIFT_L,
+    XK_SHIFT_R,
+    XK_CONTROL_L,
+    XK_CONTROL_R,
+    XK_ALT_L,
+    XK_ALT_R,
+    XK_SUPER_L,
+    XK_SUPER_R,
+    XK_ISO_LEVEL3_SHIFT,
+];
 /// Cap clipboard reads at 2 MiB (512 Ki 32-bit words).
 const MAX_CLIPBOARD_WORDS: u32 = 512 * 1024;
 /// XInput2 `XIAllDevices` and `XIAllMasterDevices`.
@@ -83,66 +109,171 @@ pub fn active_window_pid() -> Option<i32> {
 // Key injection via XTEST (zero-root on Xorg)
 // ---------------------------------------------------------------------------
 
+struct XTestSession {
+    conn: RustConnection,
+}
+
+impl XTestSession {
+    fn open() -> Option<Self> {
+        if !has_display() {
+            return None;
+        }
+        let (conn, _) = RustConnection::connect(None).ok()?;
+        conn.xtest_get_version(2, 2).ok()?.reply().ok()?;
+        Some(Self { conn })
+    }
+}
+
+/// Persistent XTEST connection guarded by a mutex so X11 sockets are never
+/// torn down immediately after a synthetic `KeyRelease` (which can race with
+/// Xorg request processing and leave `Ctrl` or `v` logically stuck down).
+static XTEST: Mutex<Option<XTestSession>> = Mutex::new(None);
+
+fn with_xtest<T>(f: impl FnOnce(&RustConnection) -> Option<T>) -> Option<T> {
+    let mut guard = XTEST.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = XTestSession::open();
+    }
+    let session = guard.as_ref()?;
+    match f(&session.conn) {
+        Some(value) => Some(value),
+        None => {
+            *guard = None;
+            None
+        }
+    }
+}
+
+/// Returns `true` if Xorg's live `QueryKeymap` currently reports any modifier
+/// key (`Shift`, `Ctrl`, `Alt`, `Super`, `AltGr`) as pressed.
+pub fn any_modifier_pressed() -> bool {
+    if !has_display() {
+        return false;
+    }
+    with_xtest(|conn| {
+        let reply = conn.query_keymap().ok()?.reply().ok()?;
+        let modifiers = resolve_modifier_keycodes(conn);
+        Some(
+            modifiers
+                .into_iter()
+                .any(|kc| super::parsers::x11_keymap_contains(&reply.keys, kc)),
+        )
+    })
+    .unwrap_or(false)
+}
+
 pub fn send_ctrl_v() -> bool {
     if !has_display() {
         return false;
     }
-    let Ok((conn, _)) = RustConnection::connect(None) else {
-        return false;
-    };
-    if conn
-        .xtest_get_version(2, 2)
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .is_none()
-    {
-        return false;
-    }
-    let ctrl = find_keycode(&conn, XK_CONTROL_L).unwrap_or(FALLBACK_KEYCODE_CTRL_L);
-    let v = find_keycode(&conn, XK_V).unwrap_or(FALLBACK_KEYCODE_V);
+    with_xtest(|conn| {
+        let ctrl = find_keycode(conn, XK_CONTROL_L).unwrap_or(FALLBACK_KEYCODE_CTRL_L);
+        let v = find_keycode(conn, XK_V).unwrap_or(FALLBACK_KEYCODE_V);
 
-    let ctrl_down = fake_key(&conn, KEY_PRESS_EVENT, ctrl);
-    if !ctrl_down {
-        return false;
-    }
-    thread::sleep(Duration::from_millis(8));
-    let v_down = fake_key(&conn, KEY_PRESS_EVENT, v);
-    if v_down {
-        thread::sleep(Duration::from_millis(8));
-    }
-    // Always release both keys without short-circuiting so Ctrl cannot stick.
-    let v_up = !v_down || fake_key(&conn, KEY_RELEASE_EVENT, v);
-    let ctrl_up = fake_key(&conn, KEY_RELEASE_EVENT, ctrl);
-    v_down && v_up && ctrl_up
+        if !fake_key_sync(conn, KEY_PRESS_EVENT, ctrl) {
+            return None;
+        }
+        thread::sleep(XTEST_KEY_STEP_DELAY);
+        let v_down = fake_key_sync(conn, KEY_PRESS_EVENT, v);
+        if v_down {
+            thread::sleep(XTEST_KEY_STEP_DELAY);
+        }
+        // Always release both keys with explicit server sync and spacing so
+        // neither `v` nor `Ctrl` can remain stuck in Xorg's keyboard state.
+        let v_up = !v_down || fake_key_sync(conn, KEY_RELEASE_EVENT, v);
+        thread::sleep(XTEST_KEY_STEP_DELAY);
+        let ctrl_up = fake_key_sync(conn, KEY_RELEASE_EVENT, ctrl);
+        thread::sleep(XTEST_RELEASE_SETTLE_DELAY);
+        let verified = ensure_keys_released(conn, &[v, ctrl]);
+        if !v_up || !ctrl_up || verified.is_none() {
+            return None;
+        }
+        Some(v_down)
+    })
+    .unwrap_or(false)
 }
 
 pub fn send_return() -> bool {
     if !has_display() {
         return false;
     }
-    let Ok((conn, _)) = RustConnection::connect(None) else {
-        return false;
-    };
-    if conn
-        .xtest_get_version(2, 2)
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .is_none()
-    {
-        return false;
-    }
-    let ret = find_keycode(&conn, XK_RETURN).unwrap_or(FALLBACK_KEYCODE_RETURN);
-    if !fake_key(&conn, KEY_PRESS_EVENT, ret) {
-        return false;
-    }
-    thread::sleep(Duration::from_millis(8));
-    fake_key(&conn, KEY_RELEASE_EVENT, ret)
+    with_xtest(|conn| {
+        let ret = find_keycode(conn, XK_RETURN).unwrap_or(FALLBACK_KEYCODE_RETURN);
+        if !fake_key_sync(conn, KEY_PRESS_EVENT, ret) {
+            return None;
+        }
+        thread::sleep(XTEST_KEY_STEP_DELAY);
+        let up = fake_key_sync(conn, KEY_RELEASE_EVENT, ret);
+        thread::sleep(XTEST_RELEASE_SETTLE_DELAY);
+        let verified = ensure_keys_released(conn, &[ret]);
+        if !up || verified.is_none() {
+            return None;
+        }
+        Some(true)
+    })
+    .unwrap_or(false)
 }
 
-fn fake_key(conn: &RustConnection, kind: u8, keycode: u8) -> bool {
+fn fake_key_sync(conn: &RustConnection, kind: u8, keycode: u8) -> bool {
     conn.xtest_fake_input(kind, keycode, CURRENT_TIME, NONE, 0, 0, 0)
         .is_ok()
-        && conn.flush().is_ok()
+        && conn.sync().is_ok()
+}
+
+/// Queries Xorg's live keymap after synthetic injection and explicitly releases
+/// any injected keycode that still appears pressed. Returns `None` only if the
+/// X11 connection itself failed.
+fn ensure_keys_released(conn: &RustConnection, keycodes: &[u8]) -> Option<bool> {
+    for attempt in 0..=XTEST_UNSTICK_RETRIES {
+        let reply = conn.query_keymap().ok()?.reply().ok()?;
+        let stuck: Vec<u8> = keycodes
+            .iter()
+            .copied()
+            .filter(|&kc| super::parsers::x11_keymap_contains(&reply.keys, kc))
+            .collect();
+        if stuck.is_empty() {
+            return Some(true);
+        }
+        if attempt == XTEST_UNSTICK_RETRIES {
+            tracing::warn!(
+                ?stuck,
+                "X11 keycode remained pressed after XTEST release retries"
+            );
+            return Some(false);
+        }
+        for kc in stuck {
+            if !fake_key_sync(conn, KEY_RELEASE_EVENT, kc) {
+                return None;
+            }
+        }
+        thread::sleep(XTEST_UNSTICK_RETRY_DELAY);
+    }
+    Some(false)
+}
+
+fn resolve_modifier_keycodes(conn: &RustConnection) -> Vec<u8> {
+    let setup = conn.setup();
+    let min = setup.min_keycode;
+    let max = setup.max_keycode;
+    let Some(count) = max.checked_sub(min).and_then(|d| d.checked_add(1)) else {
+        return Vec::new();
+    };
+    let Ok(cookie) = conn.get_keyboard_mapping(min, count) else {
+        return Vec::new();
+    };
+    let Ok(reply) = cookie.reply() else {
+        return Vec::new();
+    };
+    let per = usize::from(reply.keysyms_per_keycode);
+    let mut codes = Vec::with_capacity(MODIFIER_KEYSYMS.len());
+    for keysym in MODIFIER_KEYSYMS {
+        if let Some(kc) = super::parsers::find_keycode_in_keysyms(min, per, &reply.keysyms, keysym)
+            && !codes.contains(&kc)
+        {
+            codes.push(kc);
+        }
+    }
+    codes
 }
 
 fn find_keycode(conn: &RustConnection, target_keysym: u32) -> Option<u8> {
@@ -152,17 +283,7 @@ fn find_keycode(conn: &RustConnection, target_keysym: u32) -> Option<u8> {
     let count = max.checked_sub(min)?.checked_add(1)?;
     let reply = conn.get_keyboard_mapping(min, count).ok()?.reply().ok()?;
     let per = usize::from(reply.keysyms_per_keycode);
-    if per == 0 {
-        return None;
-    }
-    for offset in 0..usize::from(count) {
-        let start = offset * per;
-        let end = (start + per).min(reply.keysyms.len());
-        if reply.keysyms[start..end].contains(&target_keysym) {
-            return min.checked_add(u8::try_from(offset).ok()?);
-        }
-    }
-    None
+    super::parsers::find_keycode_in_keysyms(min, per, &reply.keysyms, target_keysym)
 }
 
 // ---------------------------------------------------------------------------
