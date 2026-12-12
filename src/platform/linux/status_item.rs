@@ -24,16 +24,12 @@ use color_eyre::eyre::Result;
 use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::names::{BusName, WellKnownName};
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::zvariant::{ObjectPath, OwnedValue, Str, Value};
 use zbus::{MatchRule, interface};
 
-use super::tray_icon::{escape_dbusmenu_label, render_tray_pixmap};
+use super::tray_icon::{MENU_ID_ROOT, MenuPropValue, MenuSnapshot, render_tray_pixmap};
 use crate::dictation_indicator::DictationIndicatorEvent;
-use crate::i18n::t;
-use crate::status_item::{
-    IconActivity, IconPhase, StatusItemAction, recent_failures, recovery_menu_label,
-    status_headline,
-};
+use crate::status_item::{IconActivity, IconPhase, StatusItemAction, recent_failures};
 
 const SNI_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
@@ -50,6 +46,7 @@ enum SignalKind {
     Icon,
     ToolTip,
     MenuLayout,
+    MenuProperties,
 }
 
 struct SharedState {
@@ -59,7 +56,7 @@ struct SharedState {
     history: Option<crate::history::History>,
     recovery: Option<crate::recording_recovery::RecordingRecovery>,
     menu_revision: u32,
-    menu_actions: HashMap<i32, StatusItemAction>,
+    menu_snapshot: MenuSnapshot,
     icon_theme_path: String,
 }
 
@@ -77,7 +74,7 @@ impl Default for SharedState {
             history: None,
             recovery: None,
             menu_revision: 1,
-            menu_actions: HashMap::new(),
+            menu_snapshot: MenuSnapshot::default(),
             icon_theme_path,
         }
     }
@@ -126,7 +123,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     let _ = thread::Builder::new()
         .name("endu-tray".into())
         .spawn(move || {
-            run_tray_service(state, action_tx, signal_rx, ready_tx);
+            run_tray_service(state, action_tx, signal_tx, signal_rx, ready_tx);
         });
 
     let _ = ready_rx.recv_timeout(INSTALL_HANDSHAKE_TIMEOUT);
@@ -166,6 +163,7 @@ pub fn handle_indicator(event: DictationIndicatorEvent) {
     if changed {
         let _ = rt.signals.try_send(SignalKind::Icon);
         let _ = rt.signals.try_send(SignalKind::ToolTip);
+        let _ = rt.signals.try_send(SignalKind::MenuLayout);
     }
 }
 
@@ -281,6 +279,11 @@ impl StatusNotifierItem {
     }
 
     #[zbus(property)]
+    fn attention_movie_name(&self) -> &'static str {
+        ""
+    }
+
+    #[zbus(property)]
     fn icon_theme_path(&self) -> String {
         self.state
             .lock()
@@ -315,174 +318,145 @@ impl StatusNotifierItem {
         send_action(&self.actions, StatusItemAction::OpenSettings);
     }
 
+    fn provide_xdg_activation_token(&self, _token: &str) {}
+
     fn secondary_activate(&self, _x: i32, _y: i32) {}
+
+    fn x_ayatana_secondary_activate(&self, _timestamp: u32) {}
 
     fn context_menu(&self, _x: i32, _y: i32) {}
 
     fn scroll(&self, _delta: i32, _orientation: &str) {}
 }
 
+fn prop_value_to_owned(value: MenuPropValue) -> OwnedValue {
+    match value {
+        MenuPropValue::Str(s) => OwnedValue::from(Str::from(s)),
+        MenuPropValue::Bool(b) => OwnedValue::from(b),
+    }
+}
+
+fn props_to_map(props: Vec<(&'static str, MenuPropValue)>) -> HashMap<String, OwnedValue> {
+    props
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), prop_value_to_owned(value)))
+        .collect()
+}
+
+fn build_menu_snapshot(state: &Arc<Mutex<SharedState>>) -> MenuSnapshot {
+    let (phase, ready_to_paste, recovery, pending_update) = {
+        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.activity.phase(),
+            guard.ready_to_paste,
+            guard.recovery.clone(),
+            guard.pending_update.clone(),
+        )
+    };
+
+    let failed_ids = if let Some(recovery_store) = recovery {
+        let entries = recovery_store.entries("");
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        recent_failures(&entries, now_ms)
+    } else {
+        Vec::new()
+    };
+
+    MenuSnapshot::build(
+        phase,
+        ready_to_paste,
+        crate::app_settings::dictation_mode(),
+        &failed_ids,
+        pending_update.as_deref(),
+    )
+}
+
+fn current_or_build_snapshot(state: &Arc<Mutex<SharedState>>) -> MenuSnapshot {
+    let cached = {
+        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.menu_snapshot.is_empty() {
+            None
+        } else {
+            Some(guard.menu_snapshot.clone())
+        }
+    };
+    if let Some(snapshot) = cached {
+        return snapshot;
+    }
+    let fresh = build_menu_snapshot(state);
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    guard.menu_snapshot = fresh.clone();
+    fresh
+}
+
 struct DbusMenu {
     state: Arc<Mutex<SharedState>>,
     actions: SyncSender<StatusItemAction>,
+    signals: SyncSender<SignalKind>,
 }
 
 impl DbusMenu {
     fn rebuild_layout(
         &self,
+        parent_id: i32,
         recursion_depth: i32,
         property_names: &[String],
     ) -> (u32, DbusMenuItem) {
-        let (phase, ready_to_paste, recovery, pending_update) = {
-            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                guard.activity.phase(),
-                guard.ready_to_paste,
-                guard.recovery.clone(),
-                guard.pending_update.clone(),
-            )
-        };
-
-        struct MenuBuilder<'a> {
-            next_id: i32,
-            want_children: bool,
-            property_names: &'a [String],
-            actions: HashMap<i32, StatusItemAction>,
-            children: Vec<OwnedValue>,
-        }
-
-        impl MenuBuilder<'_> {
-            fn want_prop(&self, name: &str) -> bool {
-                self.property_names.is_empty() || self.property_names.iter().any(|p| p == name)
-            }
-
-            fn push_label(&mut self, label: &str, enabled: bool, action: Option<StatusItemAction>) {
-                let id = self.next_id;
-                self.next_id += 1;
-                if let Some(act) = action {
-                    self.actions.insert(id, act);
-                }
-                if !self.want_children {
-                    return;
-                }
-                let mut props = HashMap::new();
-                if self.want_prop("label")
-                    && let Ok(val) = OwnedValue::try_from(Value::from(escape_dbusmenu_label(label)))
-                {
-                    props.insert("label".to_owned(), val);
-                }
-                if self.want_prop("enabled") {
-                    props.insert("enabled".to_owned(), OwnedValue::from(enabled));
-                }
-                if self.want_prop("visible") {
-                    props.insert("visible".to_owned(), OwnedValue::from(true));
-                }
-                let item: DbusMenuItem = (id, props, Vec::new());
-                if let Ok(val) = OwnedValue::try_from(Value::from(item)) {
-                    self.children.push(val);
-                }
-            }
-
-            fn push_separator(&mut self) {
-                let id = self.next_id;
-                self.next_id += 1;
-                if !self.want_children {
-                    return;
-                }
-                let mut props = HashMap::new();
-                if self.want_prop("type")
-                    && let Ok(val) = OwnedValue::try_from(Value::from("separator"))
-                {
-                    props.insert("type".to_owned(), val);
-                }
-                if self.want_prop("visible") {
-                    props.insert("visible".to_owned(), OwnedValue::from(true));
-                }
-                let item: DbusMenuItem = (id, props, Vec::new());
-                if let Ok(val) = OwnedValue::try_from(Value::from(item)) {
-                    self.children.push(val);
-                }
-            }
-        }
-
-        let mut builder = MenuBuilder {
-            next_id: 1,
-            want_children: recursion_depth != 0,
-            property_names,
-            actions: HashMap::new(),
-            children: Vec::new(),
-        };
-
-        // Status headline row (non-clickable).
-        let headline = status_headline(
-            phase,
-            ready_to_paste,
-            false,
-            crate::app_settings::dictation_mode(),
-            None,
-        );
-        builder.push_label(&headline, false, None);
-        builder.push_separator();
-
-        // Recent failed recordings (within 15 min window).
-        if let Some(recovery_store) = recovery {
-            let entries = recovery_store.entries("");
-            let now_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let failed_ids = recent_failures(&entries, now_ms);
-            if !failed_ids.is_empty() {
-                let label = recovery_menu_label(failed_ids.len());
-                let action = if failed_ids.len() == 1 {
-                    StatusItemAction::OpenRecovery(failed_ids[0].clone())
-                } else {
-                    StatusItemAction::OpenHistory
-                };
-                builder.push_label(&label, true, Some(action));
-                builder.push_separator();
-            }
-        }
-
-        builder.push_label(
-            t("Open Settings"),
-            true,
-            Some(StatusItemAction::OpenSettings),
-        );
-        builder.push_label(
-            t("Paste Last Dictation"),
-            true,
-            Some(StatusItemAction::PasteLast),
-        );
-        builder.push_label(t("History"), true, Some(StatusItemAction::OpenHistory));
-        builder.push_label(t("Models"), true, Some(StatusItemAction::OpenModels));
-        builder.push_label(t("Providers"), true, Some(StatusItemAction::OpenProviders));
-        if let Some(version) = pending_update {
-            builder.push_separator();
-            builder.push_label(
-                &tf!("Restart to Update to Endu {version}", version = version),
-                true,
-                Some(StatusItemAction::RestartToUpdate),
-            );
-        }
-        builder.push_separator();
-        builder.push_label(t("Quit Endu"), true, Some(StatusItemAction::Quit));
-
-        let want_children_display = builder.want_prop("children-display");
+        let snapshot = build_menu_snapshot(&self.state);
         // `GetLayout` must return the current revision unchanged: hosts
         // compare it with the revision from `LayoutUpdated`/`AboutToShow`
         // and re-fetch while it keeps moving, which would loop the menu.
         let revision = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.menu_actions = builder.actions;
+            guard.menu_snapshot = snapshot.clone();
             guard.menu_revision
         };
 
-        let mut root_props = HashMap::new();
-        if want_children_display && let Ok(val) = OwnedValue::try_from(Value::from("submenu")) {
-            root_props.insert("children-display".to_owned(), val);
+        if parent_id != MENU_ID_ROOT {
+            let props = snapshot
+                .row(parent_id)
+                .map(|row| props_to_map(MenuSnapshot::row_properties(row, property_names)))
+                .unwrap_or_default();
+            return (revision, (parent_id, props, Vec::new()));
         }
-        (revision, (0, root_props, builder.children))
+
+        let children = if recursion_depth == 0 {
+            Vec::new()
+        } else {
+            snapshot
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let props = props_to_map(MenuSnapshot::row_properties(row, property_names));
+                    let item: DbusMenuItem = (row.id, props, Vec::new());
+                    OwnedValue::try_from(Value::from(item)).ok()
+                })
+                .collect()
+        };
+
+        let root_props = props_to_map(MenuSnapshot::root_properties(property_names));
+        (revision, (MENU_ID_ROOT, root_props, children))
+    }
+
+    fn refresh_if_changed(&self) -> bool {
+        let fresh = build_menu_snapshot(&self.state);
+        let changed = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.menu_snapshot == fresh {
+                false
+            } else {
+                guard.menu_snapshot = fresh;
+                guard.menu_revision = guard.menu_revision.wrapping_add(1).max(1);
+                true
+            }
+        };
+        if changed {
+            let _ = self.signals.try_send(SignalKind::MenuProperties);
+        }
+        changed
     }
 }
 
@@ -520,23 +494,32 @@ impl DbusMenu {
 
     fn get_layout(
         &self,
-        _parent_id: i32,
+        parent_id: i32,
         recursion_depth: i32,
         property_names: Vec<String>,
     ) -> (u32, DbusMenuItem) {
-        self.rebuild_layout(recursion_depth, &property_names)
+        self.rebuild_layout(parent_id, recursion_depth, &property_names)
     }
 
     fn get_group_properties(
         &self,
-        _ids: Vec<i32>,
-        _property_names: Vec<String>,
+        ids: Vec<i32>,
+        property_names: Vec<String>,
     ) -> Vec<(i32, HashMap<String, OwnedValue>)> {
-        Vec::new()
+        let snapshot = current_or_build_snapshot(&self.state);
+        snapshot
+            .group_properties(&ids, &property_names)
+            .into_iter()
+            .map(|(id, props)| (id, props_to_map(props)))
+            .collect()
     }
 
-    fn get_property(&self, _id: i32, _name: &str) -> OwnedValue {
-        OwnedValue::from(false)
+    fn get_property(&self, id: i32, name: &str) -> zbus::fdo::Result<OwnedValue> {
+        let snapshot = current_or_build_snapshot(&self.state);
+        snapshot
+            .property(id, name)
+            .map(prop_value_to_owned)
+            .ok_or_else(|| zbus::fdo::Error::Failed(format!("unknown menu property {id}:{name}")))
     }
 
     fn event(&self, id: i32, event_id: &str, _data: Value<'_>, _timestamp: u32) {
@@ -547,9 +530,8 @@ impl DbusMenu {
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .menu_actions
-            .get(&id)
-            .cloned();
+            .menu_snapshot
+            .action(id);
         if let Some(action) = action {
             send_action(&self.actions, action);
         }
@@ -562,9 +544,8 @@ impl DbusMenu {
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .menu_actions
-                    .get(&id)
-                    .cloned();
+                    .menu_snapshot
+                    .action(id);
                 if let Some(action) = action {
                     send_action(&self.actions, action);
                 }
@@ -574,28 +555,38 @@ impl DbusMenu {
     }
 
     fn about_to_show(&self, _id: i32) -> bool {
-        // Recovery entries are read fresh by the following `GetLayout`;
-        // bumping the revision here (and only here / on `LayoutUpdated`)
-        // lets the host tell this layout apart from the previous one.
-        bump_menu_revision(&self.state);
-        true
+        self.refresh_if_changed()
     }
 
     fn about_to_show_group(&self, ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
-        bump_menu_revision(&self.state);
-        (ids, Vec::new())
+        if self.refresh_if_changed() {
+            (ids, Vec::new())
+        } else {
+            (Vec::new(), Vec::new())
+        }
     }
 }
 
-fn bump_menu_revision(state: &Arc<Mutex<SharedState>>) -> u32 {
-    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    guard.menu_revision = guard.menu_revision.wrapping_add(1).max(1);
-    guard.menu_revision
+fn emit_items_properties_updated(conn: &Connection, snapshot: &MenuSnapshot) {
+    let updated: Vec<(i32, HashMap<String, OwnedValue>)> = snapshot
+        .all_child_properties()
+        .into_iter()
+        .map(|(id, props)| (id, props_to_map(props)))
+        .collect();
+    let removed: Vec<(i32, Vec<String>)> = Vec::new();
+    let _ = conn.emit_signal(
+        None::<BusName<'_>>,
+        MENU_PATH,
+        "com.canonical.dbusmenu",
+        "ItemsPropertiesUpdated",
+        &(updated, removed),
+    );
 }
 
 fn run_tray_service(
     state: Arc<Mutex<SharedState>>,
     actions: SyncSender<StatusItemAction>,
+    signal_tx: SyncSender<SignalKind>,
     signal_rx: Receiver<SignalKind>,
     ready_tx: SyncSender<()>,
 ) {
@@ -612,6 +603,7 @@ fn run_tray_service(
     let menu = DbusMenu {
         state: Arc::clone(&state),
         actions,
+        signals: signal_tx,
     };
     if conn.object_server().at(SNI_PATH, sni).is_err()
         || conn.object_server().at(MENU_PATH, menu).is_err()
@@ -675,14 +667,25 @@ fn run_tray_service(
                         );
                     }
                     SignalKind::MenuLayout => {
-                        let rev = bump_menu_revision(&signal_state);
+                        let snapshot = build_menu_snapshot(&signal_state);
+                        let rev = {
+                            let mut guard = signal_state.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.menu_snapshot = snapshot.clone();
+                            guard.menu_revision = guard.menu_revision.wrapping_add(1).max(1);
+                            guard.menu_revision
+                        };
+                        emit_items_properties_updated(&signal_conn, &snapshot);
                         let _ = signal_conn.emit_signal(
                             None::<BusName<'_>>,
                             MENU_PATH,
                             "com.canonical.dbusmenu",
                             "LayoutUpdated",
-                            &(rev, 0_i32),
+                            &(rev, MENU_ID_ROOT),
                         );
+                    }
+                    SignalKind::MenuProperties => {
+                        let snapshot = current_or_build_snapshot(&signal_state);
+                        emit_items_properties_updated(&signal_conn, &snapshot);
                     }
                 }
             }
