@@ -7,8 +7,10 @@ pub mod audio;
 pub mod clamshell;
 pub mod control_socket;
 pub mod credentials;
+pub mod dictation_hud;
 pub mod event_tap;
 pub mod foreground;
+mod hud_paint;
 pub mod hud_screen;
 pub mod input_state;
 mod key_events;
@@ -30,4 +32,4 @@ pub mod update_check;
 pub(crate) mod util;
 pub mod x11;
 
-pub use super::fallback::{dictation_hud, permission_guide};
+pub use super::fallback::permission_guide;

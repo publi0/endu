@@ -210,12 +210,12 @@ root privileges.
 
 ## Known gaps
 
-- The floating click-through dictation HUD is not wired yet on Linux (it
-  falls back cleanly without affecting dictation; deferred paste notices use
-  `notify-send`). The StatusNotifierItem tray icon is wired (see *Tray icon*
-  above).
+- The floating click-through dictation HUD pill renders via X11/XWayland
+  (32-bit ARGB `override_redirect` window with empty XShape input region), so
+  it works on GNOME 40 Wayland (via XWayland) and Xorg without stealing focus;
+  pure Wayland sessions with `DISPLAY` unset degrade cleanly to no-op.
 - On GNOME Wayland (RHEL 9), Mutter does not expose the PID of native Wayland
-  windows; Endu falls back to allowing paste into the active Wayland window
-  while keeping per-process verification on X11, XWayland, Hyprland and Sway.
+  windows; Endu keeps the transcript on the clipboard with a ready-to-paste
+  notice instead of injecting into an unverified window.
 - Global shortcut capture via `evdev` observes events without swallowing
   individual key presses (`Escape` / `Enter` suppression).
