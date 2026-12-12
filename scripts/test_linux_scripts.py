@@ -116,7 +116,10 @@ elif cmd == "reset-recursively":
             desktop = (home / ".local/share/applications/endu.desktop").read_text(encoding="utf-8")
             self.assertIn("StartupWMClass=endu", desktop)
             self.assertIn("[Desktop Action Quit]", desktop)
-            self.assertTrue((home / ".config/autostart/endu.desktop").is_file())
+            autostart = (home / ".config/autostart/endu.desktop").read_text(encoding="utf-8")
+            self.assertIn("--autostart", autostart)
+            self.assertIn("StartupNotify=false", autostart)
+            self.assertIn("X-GNOME-Autostart-Delay=2", autostart)
 
             # Reconfigure shortcut WITHOUT --bin and WITHOUT XDG_BIN_HOME:
             # must preserve custom bin_dir/endu instead of clobbering to ~/.local/bin/endu.

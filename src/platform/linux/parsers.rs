@@ -191,7 +191,8 @@ pub fn strip_deleted_suffix(path: &str) -> &str {
     path.strip_suffix(" (deleted)").unwrap_or(path)
 }
 
-/// Builds an XDG Autostart `.desktop` entry pointing at `executable`.
+/// Builds an XDG Autostart `.desktop` entry pointing at `executable`, launching
+/// minimized into the tray for GNOME session login (`--autostart`).
 pub fn format_autostart_desktop(executable: &str) -> String {
     let escaped = executable.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
@@ -200,11 +201,38 @@ pub fn format_autostart_desktop(executable: &str) -> String {
          Version=1.0\n\
          Name=Endu\n\
          Comment=Dictation through your speech providers\n\
-         Exec=\"{escaped}\"\n\
+         Exec=\"{escaped}\" --autostart\n\
+         Icon=endu\n\
          Terminal=false\n\
+         StartupNotify=false\n\
          Categories=Utility;Audio;\n\
-         X-GNOME-Autostart-enabled=true\n"
+         X-GNOME-Autostart-enabled=true\n\
+         X-GNOME-Autostart-Delay=2\n"
     )
+}
+
+/// Extracts the first executable token from a Desktop Entry `Exec=` value,
+/// handling both quoted paths (`"/path/with spaces/endu" --autostart`) and
+/// unquoted paths (`/usr/local/bin/endu --autostart`).
+fn parse_desktop_exec_program(value: &str) -> String {
+    let value = value.trim_start();
+    if let Some(rest) = value.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    if let Some(escaped) = chars.next() {
+                        out.push(escaped);
+                    }
+                }
+                '"' => break,
+                other => out.push(other),
+            }
+        }
+        return out;
+    }
+    value.split_whitespace().next().unwrap_or("").to_owned()
 }
 
 /// Checks whether an existing `.desktop` autostart entry is enabled for
@@ -226,8 +254,7 @@ pub fn autostart_desktop_enabled(content: &str, executable: &str) -> bool {
                 return false;
             }
             if key == "Exec" {
-                let unquoted = value.trim_matches('"').replace("\\\"", "\"");
-                exec_matches = unquoted == executable;
+                exec_matches = parse_desktop_exec_program(value) == executable;
             }
         }
     }
@@ -489,9 +516,24 @@ eDP-1 connected 1920x1080+1920+0 (normal) 309mm x 174mm";
         );
 
         let desktop = format_autostart_desktop("/home/user/.local/bin/endu");
+        assert!(desktop.contains("--autostart"));
+        assert!(desktop.contains("StartupNotify=false"));
+        assert!(desktop.contains("X-GNOME-Autostart-Delay=2"));
         assert!(autostart_desktop_enabled(
             &desktop,
             "/home/user/.local/bin/endu"
+        ));
+        // Legacy autostart entries without `--autostart` still count as enabled.
+        let legacy = "[Desktop Entry]\nExec=\"/home/user/.local/bin/endu\"\nX-GNOME-Autostart-enabled=true\n";
+        assert!(autostart_desktop_enabled(
+            legacy,
+            "/home/user/.local/bin/endu"
+        ));
+        // Paths containing spaces stay parsed accurately.
+        let spaced = format_autostart_desktop("/home/my user/.local/bin/endu");
+        assert!(autostart_desktop_enabled(
+            &spaced,
+            "/home/my user/.local/bin/endu"
         ));
         assert!(!autostart_desktop_enabled(&desktop, "/usr/local/bin/endu"));
         assert!(!autostart_desktop_enabled(

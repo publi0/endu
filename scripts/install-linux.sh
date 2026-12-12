@@ -170,7 +170,16 @@ Exec="$target" quit
 EOF
 chmod 0644 "$app_dir/endu.desktop"
 
+write_autostart=0
 if [ "$enable_autostart" -eq 1 ]; then
+  write_autostart=1
+elif [ -f "$autostart_dir/endu.desktop" ] \
+  && ! grep -Eq '^(Hidden=true|X-GNOME-Autostart-enabled=false)[[:space:]]*$' "$autostart_dir/endu.desktop"; then
+  # Upgrade an existing active autostart entry in-place (e.g. to add --autostart).
+  write_autostart=1
+fi
+
+if [ "$write_autostart" -eq 1 ]; then
   mkdir -p "$autostart_dir"
   cat >"$autostart_dir/endu.desktop" <<EOF
 [Desktop Entry]
@@ -178,11 +187,13 @@ Type=Application
 Version=1.0
 Name=Endu
 Comment=Dictation through your speech providers
-Exec="$target"
+Exec="$target" --autostart
 Icon=$icon_value
 Terminal=false
+StartupNotify=false
 Categories=Utility;Audio;
 X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=2
 EOF
   chmod 0644 "$autostart_dir/endu.desktop"
   printf 'Autostart enabled: %s\n' "$autostart_dir/endu.desktop"

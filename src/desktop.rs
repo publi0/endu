@@ -24,6 +24,7 @@ use crate::status_item::StatusItemAction;
 pub struct ListenerConfig {
     pub event_path: PathBuf,
     pub device: Option<String>,
+    pub autostart: bool,
 }
 
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -109,7 +110,11 @@ fn should_open_app_on_launch(
     setup_ready: bool,
     onboarding_completed: bool,
     status_item_available: bool,
+    autostart: bool,
 ) -> bool {
+    if autostart {
+        return !setup_ready || !onboarding_completed;
+    }
     show_dock_icon || !setup_ready || !onboarding_completed || !status_item_available
 }
 
@@ -150,6 +155,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         crate::openrouter::vocabulary_support::schedule(false);
     }
     let show_dock_icon = settings.show_dock_icon;
+    let autostart = listener.as_ref().is_some_and(|l| l.autostart);
     // Previews keep their own override, applied when their window opens.
     let appearance = listener.is_some().then_some(settings.appearance);
     let setup_ready = listener.is_none() || crate::onboarding::status().ready();
@@ -306,6 +312,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                     setup_ready,
                     onboarding_completed,
                     tray_installed,
+                    autostart,
                 ));
         if open_on_launch && let Err(error) = ui.open(cx) {
             tracing::error!(%error, "could not open Endu");
@@ -898,6 +905,7 @@ mod tests {
                             setup_ready,
                             onboarding_completed,
                             status_item_available,
+                            false,
                         ),
                         !(setup_ready && onboarding_completed && status_item_available),
                     );
@@ -906,7 +914,23 @@ mod tests {
                         setup_ready,
                         onboarding_completed,
                         status_item_available,
+                        false,
                     ));
+                    // Autostart stays minimized whenever setup and onboarding
+                    // are complete, even before GNOME Shell finishes loading
+                    // the AppIndicator watcher or when show_dock_icon is true.
+                    for show_dock_icon in [false, true] {
+                        assert_eq!(
+                            should_open_app_on_launch(
+                                show_dock_icon,
+                                setup_ready,
+                                onboarding_completed,
+                                status_item_available,
+                                true,
+                            ),
+                            !(setup_ready && onboarding_completed),
+                        );
+                    }
                 }
             }
         }

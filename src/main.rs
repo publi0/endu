@@ -64,6 +64,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[derive(Parser)]
 #[command(version, about = "Voice dictation with native speech providers")]
 struct Cli {
+    /// Start quietly in the background without opening the window (desktop login autostart).
+    #[arg(long)]
+    autostart: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -89,6 +92,9 @@ enum Command {
         /// Preview the dictation HUD without starting recognition.
         #[arg(long)]
         preview_dictation: bool,
+        /// Start quietly in the background without opening the window (desktop login autostart).
+        #[arg(long)]
+        autostart: bool,
     },
     /// Launch an isolated, deterministic UI preview without app services.
     Preview {
@@ -143,9 +149,12 @@ enum AppPreviewTarget {
 fn main() -> Result<()> {
     platform::app::attach_parent_console();
     color_eyre::install()?;
-    let command = Cli::parse().command.unwrap_or(Command::App {
+    let cli = Cli::parse();
+    let top_autostart = cli.autostart;
+    let command = cli.command.unwrap_or(Command::App {
         device: None,
         preview_dictation: false,
+        autostart: top_autostart,
     });
     // Handle lightweight Linux control-socket commands before initializing
     // file logging so shortcut invocations (`endu toggle`) never rotate
@@ -172,10 +181,16 @@ fn main() -> Result<()> {
         Command::App {
             device,
             preview_dictation,
+            autostart,
         } => {
+            let autostart = autostart || top_autostart;
             let _instance = match instance::acquire("listener") {
                 Ok(guard) => guard,
                 Err(error) => {
+                    #[cfg(target_os = "linux")]
+                    if autostart {
+                        return Ok(());
+                    }
                     #[cfg(target_os = "linux")]
                     if !preview_dictation && platform::control_socket::send_command("show").is_ok()
                     {
@@ -187,7 +202,11 @@ fn main() -> Result<()> {
             let launch = if preview_dictation {
                 desktop::Launch::DictationHudPreview(hud_settings::HudPreferences::default())
             } else {
-                desktop::Launch::App(desktop::ListenerConfig { event_path, device })
+                desktop::Launch::App(desktop::ListenerConfig {
+                    event_path,
+                    device,
+                    autostart,
+                })
             };
             desktop::run(&SHUTDOWN, launch)
         }
@@ -269,6 +288,18 @@ mod tests {
     #[test]
     fn no_subcommand_runs_the_app_and_previews_parse() {
         assert!(Cli::try_parse_from(["hex"]).unwrap().command.is_none());
+        let top_autostart = Cli::try_parse_from(["hex", "--autostart"]).unwrap();
+        assert!(top_autostart.autostart);
+        assert!(top_autostart.command.is_none());
+        assert!(matches!(
+            Cli::try_parse_from(["hex", "app", "--autostart"])
+                .unwrap()
+                .command,
+            Some(Command::App {
+                autostart: true,
+                ..
+            })
+        ));
         assert!(matches!(
             Cli::try_parse_from(["hex", "preview", "settings", "--permissions-missing"])
                 .unwrap()
