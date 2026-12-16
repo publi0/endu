@@ -1,0 +1,118 @@
+name: Release Linux
+
+# Publishes the EL9/Linux x64 tarball and SHA-256 independently of macOS.
+# Runs only when Cargo.toml changes on main or on manual dispatch.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: endu-release-linux
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.decide.outputs.needed }}
+      version: ${{ steps.plan.outputs.version }}
+      source_ref: ${{ steps.plan.outputs.source_ref }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Select the Cargo version
+        id: plan
+        run: python3 scripts/release.py plan --platform linux
+      - name: Decide whether a Linux release build is needed
+        id: decide
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          BUILD: ${{ steps.plan.outputs.build }}
+          SKIP: ${{ steps.plan.outputs.skip }}
+        run: |
+          if [ "$SKIP" = "true" ] || [ "$BUILD" != "true" ]; then
+            needed=false
+          else
+            needed=true
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+          echo "Linux release run needed for $VERSION: $needed"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: rockylinux:9
+    timeout-minutes: 60
+    steps:
+      - name: Install git for checkout in rockylinux:9
+        run: dnf install -y git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.source_ref }}
+          fetch-depth: 1
+      - name: Install EL9 build dependencies and Rust
+        run: |
+          dnf install -y dnf-plugins-core
+          dnf config-manager --set-enabled crb
+          dnf install -y --allowerasing \
+            gcc gcc-c++ pkgconf-pkg-config alsa-lib-devel \
+            libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
+            fontconfig-devel wayland-devel vulkan-loader-devel \
+            binutils tar gzip curl
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+      - name: Build and package EL9 Linux tarball
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          scripts/package-linux.sh
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-release-${{ needs.plan.outputs.version }}
+          path: |
+            target/app/Endu-${{ needs.plan.outputs.version }}-linux-x64.tar.gz
+            target/app/Endu-${{ needs.plan.outputs.version }}-linux-x64.tar.gz.sha256
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.source_ref }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Download Linux release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-release-${{ needs.plan.outputs.version }}
+          path: target/app
+      - name: Verify and publish Linux release assets
+        run: python3 scripts/release.py publish-linux

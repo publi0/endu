@@ -2,10 +2,12 @@
 
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import plistlib
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,6 +19,7 @@ from release import (
     LEGACY_CASK,
     Publisher,
     archive_checksum,
+    linux_archive_checksum,
     release_plan,
     render_cask,
     run,
@@ -90,6 +93,20 @@ def make_archive(root, version="3.0.0", app_version=None):
         }))
         archive.writestr("Endu.app/Contents/MacOS/endu", b"synthetic executable")
     return path
+
+
+def make_linux_archive(root, version="3.0.0", binary_bytes=b"synthetic linux elf", bad_sha=False):
+    tar_path = root / "target" / "app" / f"Endu-{version}-linux-x64.tar.gz"
+    tar_path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tar_path, "w:gz") as bundle:
+        info = tarfile.TarInfo("endu")
+        info.size = len(binary_bytes)
+        info.mode = 0o755
+        bundle.addfile(info, io.BytesIO(binary_bytes))
+    digest = "0" * 64 if bad_sha else hashlib.sha256(tar_path.read_bytes()).hexdigest()
+    sha_path = Path(str(tar_path) + ".sha256")
+    sha_path.write_text(f"{digest}  {tar_path.name}\n", encoding="utf-8")
+    return tar_path, sha_path
 
 
 class ReleaseTests(unittest.TestCase):
@@ -342,6 +359,97 @@ class ReleaseTests(unittest.TestCase):
         newer = {"tag_name": "v3.0.1", "draft": False, "prerelease": False}
         self.assertEqual(release_plan("3.0.0", [newer]),
                          {"version": "3.0.0", "build": "false", "skip": "true"})
+
+    def test_linux_publishes_first_then_macos_attaches_and_updates_cask(self):
+        tar_path, sha_path = make_linux_archive(self.root)
+        self.assertEqual(
+            self.publisher().plan("linux"),
+            {"version": "3.0.0", "build": "true", "skip": "false"},
+        )
+        self.publisher().publish_linux()
+        self.assertEqual(self.publisher().tag_commit(), self.source)
+        self.assertFalse(self.github.find("v3.0.0")["draft"])
+        self.assertEqual(self.github.latest, "v3.0.0")
+        self.assertEqual(self.github.uploads, 2)
+        self.assertIn('version "2.1.24-4"', self.remote_file(CASK))
+        self.assertEqual(
+            self.publisher().plan("linux"),
+            {"version": "3.0.0", "build": "false", "skip": "false"},
+        )
+        self.assertEqual(
+            self.publisher().plan("macos"),
+            {"version": "3.0.0", "build": "true", "skip": "false"},
+        )
+
+        # macOS attaches later without overwriting Linux assets or re-publishing.
+        self.publisher().publish()
+        self.assertEqual(self.github.uploads, 3)
+        self.assertEqual(self.github.publications, 1)
+        self.assertIn('version "3.0.0"', self.remote_file(CASK))
+        self.assertEqual(
+            self.publisher().plan("macos"),
+            {"version": "3.0.0", "build": "false", "skip": "false"},
+        )
+        names = {asset["name"] for asset in self.github.find("v3.0.0")["assets"]}
+        self.assertEqual(names, {"Endu-3.0.0.zip", tar_path.name, sha_path.name})
+
+    def test_macos_publishes_first_then_linux_attaches_without_touching_cask(self):
+        self.publisher().publish()
+        cask_before = self.remote_file(CASK)
+        self.assertEqual(
+            self.publisher().plan("linux"),
+            {"version": "3.0.0", "build": "true", "skip": "false"},
+        )
+        source_ref = self.publisher().source_ref()
+        self.assertEqual(source_ref, "refs/tags/v3.0.0")
+        self.git("fetch", "origin", source_ref)
+        self.git("checkout", "--detach", "FETCH_HEAD")
+        tar_path, sha_path = make_linux_archive(self.root)
+        self.publisher().publish_linux()
+        self.assertEqual(self.github.uploads, 3)
+        self.assertEqual(self.github.publications, 1)
+        self.assertEqual(self.remote_file(CASK), cask_before)
+        names = {asset["name"] for asset in self.github.find("v3.0.0")["assets"]}
+        self.assertEqual(names, {"Endu-3.0.0.zip", tar_path.name, sha_path.name})
+
+    def test_linux_rerun_never_overwrites_uploaded_assets(self):
+        tar_path, sha_path = make_linux_archive(self.root)
+        self.publisher().publish_linux()
+        tar_path.unlink()
+        sha_path.unlink()
+        self.publisher().publish_linux()
+        self.assertEqual(self.github.uploads, 2)
+        self.assertEqual(self.github.publications, 1)
+
+    def test_linux_checksum_mismatch_never_tags_or_uploads(self):
+        tar_path, sha_path = make_linux_archive(self.root, bad_sha=True)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            linux_archive_checksum(tar_path, sha_path, "3.0.0")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.publisher().publish_linux()
+        self.assertIsNone(self.publisher().tag_commit())
+        self.assertEqual(self.github.uploads, 0)
+
+    def test_concurrent_release_creation_race_reuses_existing_release(self):
+        make_linux_archive(self.root)
+        original_create = self.github.create_draft
+
+        def racing_create(tag, source):
+            original_create(tag, source)
+            raise RuntimeError("gh failed: already_exists")
+
+        self.github.create_draft = racing_create
+        self.publisher().publish_linux()
+        self.assertEqual(self.github.uploads, 2)
+        self.assertFalse(self.github.find("v3.0.0")["draft"])
+
+    def test_source_ref_pins_existing_tag_after_main_advances(self):
+        self.assertEqual(self.publisher().source_ref(), self.source)
+        self.publisher().ensure_source_tag()
+        self.advance_main("docs.txt", "follow-up commit with same Cargo version")
+        self.git("fetch", "origin", "main")
+        self.git("checkout", "--detach", "FETCH_HEAD")
+        self.assertEqual(self.publisher().source_ref(), "refs/tags/v3.0.0")
 
 
 if __name__ == "__main__":

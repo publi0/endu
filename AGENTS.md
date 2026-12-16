@@ -303,13 +303,15 @@ configuration, credentials or the network; preview Retry uses fixtures.
 
 ## GitHub: releases only
 
-- `.github/workflows/release.yml` may build, package, sign, publish a release
-  and update `Casks/endu.rb`. Never add formatting, lint, test or other
-  validation jobs, or call `scripts/check-local.sh`, from a workflow.
-- The workflow runs only when `Cargo.toml` changes on `main` or on manual
-  dispatch. An Ubuntu `plan` job decides; the macOS job runs only to publish
-  an unpublished version, repair its cask, or on dispatch (use it to finish an
-  interrupted release).
+- `.github/workflows/release-linux.yml` and `.github/workflows/release-macos.yml`
+  may build, package, sign, publish a release and (macOS only) update
+  `Casks/endu.rb`. Never add formatting, lint, test or other validation jobs,
+  or call `scripts/check-local.sh`, from a workflow.
+- Each workflow runs only when `Cargo.toml` changes on `main` or on manual
+  dispatch, independently of the other platform. An Ubuntu `plan` job decides;
+  each platform builds and attaches only its own assets to the shared
+  `v<version>` release without waiting on the other platform (use manual
+  dispatch to finish an interrupted release or repair the cask).
 - The `Cargo.toml` version is the release version; keep `Cargo.lock` in sync.
   `4.0.0` becomes tag `v4.0.0`, title `Endu 4.0.0`, asset `Endu-4.0.0.zip`.
   Never append a run number or prefix, or bump the version automatically.
