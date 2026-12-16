@@ -27,7 +27,9 @@ use zbus::names::{BusName, WellKnownName};
 use zbus::zvariant::{ObjectPath, OwnedValue, Str, Value};
 use zbus::{MatchRule, interface};
 
-use super::tray_icon::{MENU_ID_ROOT, MenuPropValue, MenuSnapshot, render_tray_pixmap};
+use super::tray_icon::{
+    MENU_ID_ROOT, MenuPropValue, MenuRow, MenuSnapshot, RecentDictation, render_tray_pixmap,
+};
 use crate::dictation_indicator::DictationIndicatorEvent;
 use crate::status_item::{IconActivity, IconPhase, StatusItemAction, recent_failures};
 
@@ -333,6 +335,7 @@ fn prop_value_to_owned(value: MenuPropValue) -> OwnedValue {
     match value {
         MenuPropValue::Str(s) => OwnedValue::from(Str::from(s)),
         MenuPropValue::Bool(b) => OwnedValue::from(b),
+        MenuPropValue::Int(i) => OwnedValue::from(i),
     }
 }
 
@@ -343,12 +346,34 @@ fn props_to_map(props: Vec<(&'static str, MenuPropValue)>) -> HashMap<String, Ow
         .collect()
 }
 
+fn encode_menu_row(row: &MenuRow, recursion_depth: i32, property_names: &[String]) -> DbusMenuItem {
+    let props = props_to_map(MenuSnapshot::row_properties(row, property_names));
+    let children = if recursion_depth == 0 || row.children.is_empty() {
+        Vec::new()
+    } else {
+        let next_depth = if recursion_depth < 0 {
+            -1
+        } else {
+            recursion_depth - 1
+        };
+        row.children
+            .iter()
+            .filter_map(|child| {
+                let item = encode_menu_row(child, next_depth, property_names);
+                OwnedValue::try_from(Value::from(item)).ok()
+            })
+            .collect()
+    };
+    (row.id, props, children)
+}
+
 fn build_menu_snapshot(state: &Arc<Mutex<SharedState>>) -> MenuSnapshot {
-    let (phase, ready_to_paste, recovery, pending_update) = {
+    let (phase, ready_to_paste, history, recovery, pending_update) = {
         let guard = state.lock().unwrap_or_else(|e| e.into_inner());
         (
             guard.activity.phase(),
             guard.ready_to_paste,
+            guard.history.clone(),
             guard.recovery.clone(),
             guard.pending_update.clone(),
         )
@@ -365,11 +390,30 @@ fn build_menu_snapshot(state: &Arc<Mutex<SharedState>>) -> MenuSnapshot {
         Vec::new()
     };
 
+    let recent: Vec<RecentDictation> = history
+        .map(|store| {
+            store
+                .search("")
+                .into_iter()
+                .take(5)
+                .map(|entry| RecentDictation {
+                    id: entry.id,
+                    text: entry.text,
+                    application: entry.application,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let active_language = crate::openrouter::configured_language();
+
     MenuSnapshot::build(
         phase,
         ready_to_paste,
         crate::app_settings::dictation_mode(),
         &failed_ids,
+        &recent,
+        &active_language,
         pending_update.as_deref(),
     )
 }
@@ -416,22 +460,26 @@ impl DbusMenu {
         };
 
         if parent_id != MENU_ID_ROOT {
-            let props = snapshot
+            let item = snapshot
                 .row(parent_id)
-                .map(|row| props_to_map(MenuSnapshot::row_properties(row, property_names)))
-                .unwrap_or_default();
-            return (revision, (parent_id, props, Vec::new()));
+                .map(|row| encode_menu_row(row, recursion_depth, property_names))
+                .unwrap_or_else(|| (parent_id, HashMap::new(), Vec::new()));
+            return (revision, item);
         }
 
         let children = if recursion_depth == 0 {
             Vec::new()
         } else {
+            let next_depth = if recursion_depth < 0 {
+                -1
+            } else {
+                recursion_depth - 1
+            };
             snapshot
                 .rows
                 .iter()
                 .filter_map(|row| {
-                    let props = props_to_map(MenuSnapshot::row_properties(row, property_names));
-                    let item: DbusMenuItem = (row.id, props, Vec::new());
+                    let item = encode_menu_row(row, next_depth, property_names);
                     OwnedValue::try_from(Value::from(item)).ok()
                 })
                 .collect()

@@ -156,6 +156,8 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
     }
     let show_dock_icon = settings.show_dock_icon;
     let autostart = listener.as_ref().is_some_and(|l| l.autostart);
+    #[cfg(target_os = "linux")]
+    crate::platform::update_check::set_launched_autostart(autostart);
     // Previews keep their own override, applied when their window opens.
     let appearance = listener.is_some().then_some(settings.appearance);
     let setup_ready = listener.is_none() || crate::onboarding::status().ready();
@@ -692,6 +694,13 @@ async fn drive_ui(
                     if let Some(history) = &ui.history
                         && let Some(entry) = history.search("").into_iter().find(|e| e.id == id)
                     {
+                        #[cfg(target_os = "linux")]
+                        if let Err(error) =
+                            crate::platform::paste::Clipboard::system().write_text(&entry.text)
+                        {
+                            tracing::warn!(%error, "could not copy recent dictation");
+                        }
+                        #[cfg(not(target_os = "linux"))]
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(entry.text));
                     }
                 }

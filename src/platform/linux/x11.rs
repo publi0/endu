@@ -42,6 +42,7 @@ const XK_ISO_LEVEL3_SHIFT: u32 = 0xfe03;
 const XK_V: u32 = 0x0076;
 const XK_RETURN: u32 = 0xff0d;
 /// Standard Linux evdev + 8 X11 keycode fallbacks when mapping lookup fails.
+const FALLBACK_KEYCODE_SHIFT_L: u8 = 50;
 const FALLBACK_KEYCODE_CTRL_L: u8 = 37;
 const FALLBACK_KEYCODE_V: u8 = 55;
 const FALLBACK_KEYCODE_RETURN: u8 = 36;
@@ -217,30 +218,51 @@ pub fn any_modifier_pressed() -> bool {
     .unwrap_or(false)
 }
 
-pub fn send_ctrl_v() -> bool {
+pub fn send_paste(with_shift: bool) -> bool {
     if !has_display() {
         return false;
     }
     with_xtest(|conn| {
         let ctrl = find_keycode(conn, XK_CONTROL_L).unwrap_or(FALLBACK_KEYCODE_CTRL_L);
+        let shift = find_keycode(conn, XK_SHIFT_L).unwrap_or(FALLBACK_KEYCODE_SHIFT_L);
         let v = find_keycode(conn, XK_V).unwrap_or(FALLBACK_KEYCODE_V);
 
         if !fake_key_sync(conn, KEY_PRESS_EVENT, ctrl) {
             return None;
         }
         thread::sleep(XTEST_KEY_STEP_DELAY);
-        let v_down = fake_key_sync(conn, KEY_PRESS_EVENT, v);
+        let shift_down = if with_shift {
+            let ok = fake_key_sync(conn, KEY_PRESS_EVENT, shift);
+            if ok {
+                thread::sleep(XTEST_KEY_STEP_DELAY);
+            }
+            ok
+        } else {
+            false
+        };
+        let v_down = (!with_shift || shift_down) && fake_key_sync(conn, KEY_PRESS_EVENT, v);
         if v_down {
             thread::sleep(XTEST_KEY_STEP_DELAY);
         }
-        // Always release both keys with explicit server sync and spacing so
-        // neither `v` nor `Ctrl` can remain stuck in Xorg's keyboard state.
+        // Always release every pressed key with explicit server sync and spacing
+        // so neither `v`, `Shift`, nor `Ctrl` can remain stuck in Xorg's state.
         let v_up = !v_down || fake_key_sync(conn, KEY_RELEASE_EVENT, v);
         thread::sleep(XTEST_KEY_STEP_DELAY);
+        let shift_up = if shift_down {
+            let ok = fake_key_sync(conn, KEY_RELEASE_EVENT, shift);
+            thread::sleep(XTEST_KEY_STEP_DELAY);
+            ok
+        } else {
+            true
+        };
         let ctrl_up = fake_key_sync(conn, KEY_RELEASE_EVENT, ctrl);
         thread::sleep(XTEST_RELEASE_SETTLE_DELAY);
-        let verified = ensure_keys_released(conn, &[v, ctrl]);
-        if !v_up || !ctrl_up || verified.is_none() {
+        let verified = if with_shift {
+            ensure_keys_released(conn, &[v, shift, ctrl])
+        } else {
+            ensure_keys_released(conn, &[v, ctrl])
+        };
+        if !v_up || !shift_up || !ctrl_up || verified.is_none() {
             return None;
         }
         Some(v_down)

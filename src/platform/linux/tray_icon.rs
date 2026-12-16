@@ -7,7 +7,9 @@
 //! the tray icon renders crisply on GNOME 40+, KDE Plasma, XFCE, and Waybar.
 
 use crate::i18n::t;
-use crate::status_item::{IconPhase, StatusItemAction, recovery_menu_label, status_headline};
+use crate::status_item::{
+    IconPhase, StatusItemAction, recent_menu_label, recovery_menu_label, status_headline,
+};
 
 /// Escapes underscores for `com.canonical.dbusmenu` labels, where a single `_`
 /// is interpreted as a keyboard mnemonic accelerator.
@@ -16,7 +18,8 @@ pub(crate) fn escape_dbusmenu_label(label: &str) -> String {
 }
 
 /// Stable `com.canonical.dbusmenu` item IDs so optional rows (recent failures,
-/// pending update) never shift the IDs of permanent actions or race with clicks.
+/// recent dictations, pending update) never shift the IDs of permanent actions
+/// or race with clicks.
 pub(crate) const MENU_ID_ROOT: i32 = 0;
 const MENU_ID_HEADLINE: i32 = 1;
 const MENU_ID_HEADLINE_SEP: i32 = 2;
@@ -27,10 +30,19 @@ const MENU_ID_PASTE_LAST: i32 = 11;
 const MENU_ID_HISTORY: i32 = 12;
 const MENU_ID_MODELS: i32 = 13;
 const MENU_ID_PROVIDERS: i32 = 14;
+const MENU_ID_MICROPHONE: i32 = 15;
+const MENU_ID_POST_PROCESSING: i32 = 16;
+const MENU_ID_HUD: i32 = 17;
+const MENU_ID_STATISTICS: i32 = 18;
+const MENU_ID_PANES_SEP: i32 = 19;
 const MENU_ID_UPDATE_SEP: i32 = 20;
 const MENU_ID_UPDATE: i32 = 21;
 const MENU_ID_QUIT_SEP: i32 = 30;
 const MENU_ID_QUIT: i32 = 31;
+const MENU_ID_RECENT_SUBMENU: i32 = 40;
+const MENU_ID_LANGUAGE_SUBMENU: i32 = 41;
+const MENU_ID_RECENT_BASE: i32 = 100;
+const MENU_ID_LANGUAGE_BASE: i32 = 200;
 
 /// Pure D-Bus property value used by `com.canonical.dbusmenu`, kept free of
 /// `zbus` types so macOS tests verify the full Linux tray menu contract.
@@ -38,6 +50,7 @@ const MENU_ID_QUIT: i32 = 31;
 pub(crate) enum MenuPropValue {
     Str(String),
     Bool(bool),
+    Int(i32),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,6 +58,15 @@ pub(crate) struct MenuRow {
     pub(crate) id: i32,
     pub(crate) props: Vec<(&'static str, MenuPropValue)>,
     pub(crate) action: Option<StatusItemAction>,
+    pub(crate) children: Vec<MenuRow>,
+}
+
+/// Recent history item shown inside the "Recent Dictations" tray submenu.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RecentDictation {
+    pub(crate) id: u64,
+    pub(crate) text: String,
+    pub(crate) application: Option<String>,
 }
 
 /// Snapshot of the tray menu served by `GetLayout`, `GetGroupProperties`,
@@ -55,14 +77,17 @@ pub(crate) struct MenuSnapshot {
 }
 
 impl MenuSnapshot {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build(
         phase: IconPhase,
         ready_to_paste: bool,
         mode: crate::app_settings::DictationMode,
         failed_ids: &[String],
+        recent: &[RecentDictation],
+        active_language: &str,
         pending_update: Option<&str>,
     ) -> Self {
-        let mut rows = Vec::with_capacity(12);
+        let mut rows = Vec::with_capacity(18);
 
         let headline = status_headline(phase, ready_to_paste, false, mode, None);
         rows.push(Self::label_row(MENU_ID_HEADLINE, &headline, false, None));
@@ -84,6 +109,59 @@ impl MenuSnapshot {
             rows.push(Self::separator_row(MENU_ID_RECOVERY_SEP));
         }
 
+        let paste_label = if ready_to_paste {
+            t("Paste Last Dictation (ready)")
+        } else {
+            t("Paste Last Dictation")
+        };
+        rows.push(Self::label_row(
+            MENU_ID_PASTE_LAST,
+            paste_label,
+            true,
+            Some(StatusItemAction::PasteLast),
+        ));
+
+        if !recent.is_empty() {
+            let children: Vec<MenuRow> = recent
+                .iter()
+                .take(5)
+                .enumerate()
+                .map(|(index, entry)| {
+                    let label = recent_menu_label(&entry.text, entry.application.as_deref());
+                    Self::label_row(
+                        MENU_ID_RECENT_BASE + index as i32,
+                        &label,
+                        true,
+                        Some(StatusItemAction::CopyRecentHistory(entry.id)),
+                    )
+                })
+                .collect();
+            rows.push(Self::submenu_row(
+                MENU_ID_RECENT_SUBMENU,
+                t("Recent Dictations"),
+                children,
+            ));
+        }
+
+        let lang_children: Vec<MenuRow> = crate::openrouter::LANGUAGES
+            .iter()
+            .enumerate()
+            .map(|(index, (code, name))| {
+                Self::radio_row(
+                    MENU_ID_LANGUAGE_BASE + index as i32,
+                    t(name),
+                    *code == active_language,
+                    StatusItemAction::SetLanguage((*code).to_owned()),
+                )
+            })
+            .collect();
+        rows.push(Self::submenu_row(
+            MENU_ID_LANGUAGE_SUBMENU,
+            t("Language"),
+            lang_children,
+        ));
+
+        rows.push(Self::separator_row(MENU_ID_PANES_SEP));
         rows.push(Self::label_row(
             MENU_ID_OPEN_SETTINGS,
             t("Open Settings"),
@@ -91,16 +169,10 @@ impl MenuSnapshot {
             Some(StatusItemAction::OpenSettings),
         ));
         rows.push(Self::label_row(
-            MENU_ID_PASTE_LAST,
-            t("Paste Last Dictation"),
+            MENU_ID_MICROPHONE,
+            t("Microphone"),
             true,
-            Some(StatusItemAction::PasteLast),
-        ));
-        rows.push(Self::label_row(
-            MENU_ID_HISTORY,
-            t("History"),
-            true,
-            Some(StatusItemAction::OpenHistory),
+            Some(StatusItemAction::OpenMicrophone),
         ));
         rows.push(Self::label_row(
             MENU_ID_MODELS,
@@ -113,6 +185,30 @@ impl MenuSnapshot {
             t("Providers"),
             true,
             Some(StatusItemAction::OpenProviders),
+        ));
+        rows.push(Self::label_row(
+            MENU_ID_POST_PROCESSING,
+            t("Post-processing"),
+            true,
+            Some(StatusItemAction::OpenPostProcessing),
+        ));
+        rows.push(Self::label_row(
+            MENU_ID_HUD,
+            "HUD",
+            true,
+            Some(StatusItemAction::OpenHud),
+        ));
+        rows.push(Self::label_row(
+            MENU_ID_HISTORY,
+            t("History"),
+            true,
+            Some(StatusItemAction::OpenHistory),
+        ));
+        rows.push(Self::label_row(
+            MENU_ID_STATISTICS,
+            t("Statistics"),
+            true,
+            Some(StatusItemAction::OpenStatistics),
         ));
 
         if let Some(version) = pending_update {
@@ -146,6 +242,38 @@ impl MenuSnapshot {
                 ("visible", MenuPropValue::Bool(true)),
             ],
             action,
+            children: Vec::new(),
+        }
+    }
+
+    fn submenu_row(id: i32, label: &str, children: Vec<MenuRow>) -> MenuRow {
+        MenuRow {
+            id,
+            props: vec![
+                ("type", MenuPropValue::Str("standard".to_owned())),
+                ("children-display", MenuPropValue::Str("submenu".to_owned())),
+                ("label", MenuPropValue::Str(escape_dbusmenu_label(label))),
+                ("enabled", MenuPropValue::Bool(true)),
+                ("visible", MenuPropValue::Bool(true)),
+            ],
+            action: None,
+            children,
+        }
+    }
+
+    fn radio_row(id: i32, label: &str, selected: bool, action: StatusItemAction) -> MenuRow {
+        MenuRow {
+            id,
+            props: vec![
+                ("type", MenuPropValue::Str("standard".to_owned())),
+                ("label", MenuPropValue::Str(escape_dbusmenu_label(label))),
+                ("toggle-type", MenuPropValue::Str("radio".to_owned())),
+                ("toggle-state", MenuPropValue::Int(i32::from(selected))),
+                ("enabled", MenuPropValue::Bool(true)),
+                ("visible", MenuPropValue::Bool(true)),
+            ],
+            action: Some(action),
+            children: Vec::new(),
         }
     }
 
@@ -157,6 +285,7 @@ impl MenuSnapshot {
                 ("visible", MenuPropValue::Bool(true)),
             ],
             action: None,
+            children: Vec::new(),
         }
     }
 
@@ -172,8 +301,27 @@ impl MenuSnapshot {
         props
     }
 
+    fn find_row(rows: &[MenuRow], id: i32) -> Option<&MenuRow> {
+        for row in rows {
+            if row.id == id {
+                return Some(row);
+            }
+            if let Some(child) = Self::find_row(&row.children, id) {
+                return Some(child);
+            }
+        }
+        None
+    }
+
+    fn collect_all_rows<'a>(rows: &'a [MenuRow], out: &mut Vec<&'a MenuRow>) {
+        for row in rows {
+            out.push(row);
+            Self::collect_all_rows(&row.children, out);
+        }
+    }
+
     pub(crate) fn row(&self, id: i32) -> Option<&MenuRow> {
-        self.rows.iter().find(|row| row.id == id)
+        Self::find_row(&self.rows, id)
     }
 
     pub(crate) fn action(&self, id: i32) -> Option<StatusItemAction> {
@@ -196,9 +344,10 @@ impl MenuSnapshot {
     /// Per the spec (and required by GNOME 40's `gnome-shell-extension-appindicator`,
     /// which fetches only `["type", "children-display"]` in `GetLayout` and then
     /// requests all item labels via `GetGroupProperties(ids, [])`):
-    /// - An empty `ids` list returns every item (root `0` plus all children).
-    /// - Requesting root `0` returns `children-display = "submenu"` so GNOME's
-    ///   `resetProperties()` does not strip the root submenu attribute.
+    /// - An empty `ids` list returns every item (root `0` plus all top-level and
+    ///   nested submenu rows).
+    /// - Requesting root `0` or a submenu parent returns `children-display = "submenu"`
+    ///   so GNOME's `resetProperties()` never strips submenu attributes.
     /// - Separators always include `type = "separator"` so `resetProperties()`
     ///   does not revert them to blank standard rows.
     pub(crate) fn group_properties(
@@ -207,9 +356,11 @@ impl MenuSnapshot {
         property_names: &[String],
     ) -> Vec<(i32, Vec<(&'static str, MenuPropValue)>)> {
         if ids.is_empty() {
-            let mut out = Vec::with_capacity(self.rows.len() + 1);
+            let mut all = Vec::new();
+            Self::collect_all_rows(&self.rows, &mut all);
+            let mut out = Vec::with_capacity(all.len() + 1);
             out.push((MENU_ID_ROOT, Self::root_properties(property_names)));
-            for row in &self.rows {
+            for row in all {
                 out.push((row.id, Self::row_properties(row, property_names)));
             }
             return out;
@@ -236,12 +387,12 @@ impl MenuSnapshot {
             .map(|(_, value)| value.clone())
     }
 
-    /// Returns properties for every row that exists in both snapshots and whose
-    /// properties changed, or all rows when `previous` is empty. Used to emit
-    /// `ItemsPropertiesUpdated` so GNOME refreshes labels on recycled item IDs.
+    /// Returns properties for every top-level and nested row so
+    /// `ItemsPropertiesUpdated` refreshes labels on recycled item IDs.
     pub(crate) fn all_child_properties(&self) -> Vec<(i32, Vec<(&'static str, MenuPropValue)>)> {
-        self.rows
-            .iter()
+        let mut all = Vec::new();
+        Self::collect_all_rows(&self.rows, &mut all);
+        all.into_iter()
             .map(|row| (row.id, row.props.clone()))
             .collect()
     }
@@ -430,11 +581,18 @@ mod tests {
 
     #[test]
     fn gnome_appindicator_two_step_layout_and_group_properties_returns_all_labels() {
+        let recent = vec![RecentDictation {
+            id: 42,
+            text: "Hello world".into(),
+            application: Some("kitty".into()),
+        }];
         let snapshot = MenuSnapshot::build(
             IconPhase::Idle,
             false,
             crate::app_settings::DictationMode::TapOrHold,
             &[],
+            &recent,
+            "pt",
             None,
         );
 
@@ -444,8 +602,9 @@ mod tests {
             MenuSnapshot::root_properties(&layout_filter),
             vec![("children-display", MenuPropValue::Str("submenu".to_owned()))]
         );
-        let child_ids: Vec<i32> = snapshot.rows.iter().map(|r| r.id).collect();
+        let mut all_ids = Vec::new();
         for row in &snapshot.rows {
+            all_ids.push(row.id);
             let filtered = MenuSnapshot::row_properties(row, &layout_filter);
             assert!(
                 filtered.iter().any(|(k, _)| *k == "type"),
@@ -456,11 +615,22 @@ mod tests {
                 !filtered.iter().any(|(k, _)| *k == "label"),
                 "GetLayout must respect property_names filter"
             );
+            if !row.children.is_empty() {
+                assert!(
+                    filtered
+                        .contains(&("children-display", MenuPropValue::Str("submenu".to_owned()))),
+                    "submenu parent {} must advertise children-display=submenu",
+                    row.id
+                );
+                for child in &row.children {
+                    all_ids.push(child.id);
+                }
+            }
         }
 
         // Step 2: GNOME AppIndicator calls GetGroupProperties(requested_ids, []).
         let mut requested = vec![MENU_ID_ROOT];
-        requested.extend_from_slice(&child_ids);
+        requested.extend_from_slice(&all_ids);
         let group = snapshot.group_properties(&requested, &[]);
         assert_eq!(group.len(), requested.len());
 
@@ -473,10 +643,11 @@ mod tests {
             )
         );
 
-        // Every non-separator row has a non-empty label, type="standard", and visible=true;
-        // every separator preserves type="separator".
+        // Every non-separator row (top-level and nested) has a non-empty label,
+        // type="standard", and visible=true; every separator preserves type="separator".
         let mut labeled_count = 0;
         let mut separator_count = 0;
+        let mut selected_languages = 0;
         for (id, props) in &group[1..] {
             let kind = props.iter().find(|(k, _)| *k == "type").map(|(_, v)| v);
             if kind == Some(&MenuPropValue::Str("separator".to_owned())) {
@@ -491,26 +662,48 @@ mod tests {
                     }
                     other => panic!("row {id} missing string label: {other:?}"),
                 }
+                if props.contains(&("toggle-state", MenuPropValue::Int(1))) {
+                    selected_languages += 1;
+                }
                 labeled_count += 1;
             }
         }
-        assert!(labeled_count >= 7, "expected headline + actions + quit");
-        assert!(separator_count >= 2);
+        assert!(labeled_count >= 12);
+        assert!(separator_count >= 3);
+        assert_eq!(selected_languages, 1, "active language radio item selected");
+
+        // Nested submenu actions resolve directly by ID.
+        assert_eq!(
+            snapshot.action(MENU_ID_RECENT_BASE),
+            Some(StatusItemAction::CopyRecentHistory(42))
+        );
+        assert_eq!(
+            snapshot.action(MENU_ID_LANGUAGE_BASE),
+            Some(StatusItemAction::SetLanguage("auto".to_owned()))
+        );
     }
 
     #[test]
     fn group_properties_empty_ids_returns_all_items_and_get_property_works() {
         let snapshot = MenuSnapshot::build(
             IconPhase::Recording,
-            false,
+            true,
             crate::app_settings::DictationMode::TapOrHold,
             &["rec-1".to_owned()],
+            &[],
+            "auto",
             Some("4.8.0"),
         );
 
-        // Empty ids list returns root + all rows per DBusMenu spec.
+        // Empty ids list returns root + all top-level and nested rows per DBusMenu spec.
+        let total_rows = snapshot.rows.len()
+            + snapshot
+                .rows
+                .iter()
+                .map(|r| r.children.len())
+                .sum::<usize>();
         let all = snapshot.group_properties(&[], &[]);
-        assert_eq!(all.len(), snapshot.rows.len() + 1);
+        assert_eq!(all.len(), total_rows + 1);
         assert_eq!(all[0].0, MENU_ID_ROOT);
 
         // Single-property lookup works for root, headline, recovery, and update rows.
@@ -534,6 +727,8 @@ mod tests {
             false,
             crate::app_settings::DictationMode::TapOrHold,
             &[],
+            &[],
+            "auto",
             None,
         );
         assert_eq!(

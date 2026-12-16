@@ -162,7 +162,17 @@ impl VolumeDevice for OutputVolume {
     }
 }
 
+const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
+const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
+const MPRIS_PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
+/// Bounded per-call and total budgets so a hung media player can never stall
+/// the recording-environment worker or hold `systemd-inhibit` indefinitely.
+const MPRIS_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+const MPRIS_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_500);
+
 /// MPRIS2 player names Endu paused so only still-paused players are resumed.
+/// Entries starting with `org.mpris.MediaPlayer2.` were paused directly via
+/// D-Bus (`zbus`); shorter names came from the `playerctl` fallback.
 #[derive(Debug, Default)]
 pub struct PausedMedia(Vec<String>);
 
@@ -176,6 +186,59 @@ impl PausedMedia {
     }
 }
 
+fn bounded_session_bus() -> Option<zbus::blocking::Connection> {
+    zbus::blocking::connection::Builder::session()
+        .ok()?
+        .method_timeout(MPRIS_CALL_TIMEOUT)
+        .build()
+        .ok()
+}
+
+fn dbus_mpris_status(conn: &zbus::blocking::Connection, bus_name: &str) -> Option<String> {
+    let reply = conn
+        .call_method(
+            Some(bus_name),
+            MPRIS_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(MPRIS_PLAYER_IFACE, "PlaybackStatus"),
+        )
+        .ok()?;
+    let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+    String::try_from(value).ok()
+}
+
+fn pause_media_dbus() -> Option<PausedMedia> {
+    let started = std::time::Instant::now();
+    let conn = bounded_session_bus()?;
+    let dbus = zbus::blocking::fdo::DBusProxy::new(&conn).ok()?;
+    let names = dbus.list_names().ok()?;
+    let mut paused = Vec::new();
+    for name in names {
+        if started.elapsed() >= MPRIS_TOTAL_BUDGET {
+            break;
+        }
+        let bus_name = name.as_str();
+        if !bus_name.starts_with(MPRIS_PREFIX) {
+            continue;
+        }
+        if dbus_mpris_status(&conn, bus_name).as_deref() == Some("Playing")
+            && conn
+                .call_method(
+                    Some(bus_name),
+                    MPRIS_PATH,
+                    Some(MPRIS_PLAYER_IFACE),
+                    "Pause",
+                    &(),
+                )
+                .is_ok()
+        {
+            paused.push(bus_name.to_owned());
+        }
+    }
+    Some(PausedMedia(paused))
+}
+
 fn player_status(player: &str) -> Option<String> {
     let out = run_output("playerctl", &["-p", player, "status"], None, IPC_TIMEOUT)?;
     if !out.status.success() {
@@ -185,6 +248,9 @@ fn player_status(player: &str) -> Option<String> {
 }
 
 pub fn pause_media() -> PausedMedia {
+    if let Some(paused) = pause_media_dbus() {
+        return paused;
+    }
     let Some(out) = run_output("playerctl", &["--list-all"], None, IPC_TIMEOUT) else {
         return PausedMedia::default();
     };
@@ -207,8 +273,29 @@ pub fn pause_media() -> PausedMedia {
 }
 
 pub fn resume_media(paused: &PausedMedia) {
+    if paused.0.is_empty() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let needs_dbus = paused.0.iter().any(|p| p.starts_with(MPRIS_PREFIX));
+    let dbus_conn = needs_dbus.then(bounded_session_bus).flatten();
     for player in &paused.0 {
-        if player_status(player).as_deref() == Some("Paused") {
+        if started.elapsed() >= MPRIS_TOTAL_BUDGET {
+            break;
+        }
+        if player.starts_with(MPRIS_PREFIX) {
+            if let Some(conn) = &dbus_conn
+                && dbus_mpris_status(conn, player).as_deref() == Some("Paused")
+            {
+                let _ = conn.call_method(
+                    Some(player.as_str()),
+                    MPRIS_PATH,
+                    Some(MPRIS_PLAYER_IFACE),
+                    "Play",
+                    &(),
+                );
+            }
+        } else if player_status(player).as_deref() == Some("Paused") {
             let _ = run_success("playerctl", &["-p", player, "play"], None, IPC_TIMEOUT);
         }
     }

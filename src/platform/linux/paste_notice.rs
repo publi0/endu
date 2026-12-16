@@ -1,10 +1,36 @@
 //! A brief, non-activating desktop notification when auto-paste is deferred
-//! or copied, via `notify-send`. Closes itself after 5 s and never keeps the
+//! or copied, via `org.freedesktop.Notifications` over D-Bus (`zbus`) with
+//! `notify-send` as fallback. Closes itself after 5 s and never keeps the
 //! UI loop turning.
 
-use std::process::{Command, Stdio};
+use std::collections::HashMap;
 
+use zbus::zvariant::Value;
+
+use super::util::{IPC_TIMEOUT, run_status};
 use crate::i18n::t;
+
+fn send_dbus_notification(title: &str, body: &str) -> bool {
+    let Ok(builder) = zbus::blocking::connection::Builder::session() else {
+        return false;
+    };
+    let Ok(conn) = builder.method_timeout(IPC_TIMEOUT).build() else {
+        return false;
+    };
+    let actions: Vec<&str> = Vec::new();
+    let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
+    hints.insert("transient", Value::from(true));
+    conn.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "Endu", 0_u32, "endu", title, body, actions, hints, 5_000_i32,
+        ),
+    )
+    .is_ok()
+}
 
 fn paste_last_shortcut() -> Option<String> {
     crate::app_settings::paste_last_binding()
@@ -47,18 +73,21 @@ impl PasteNotice {
         let _ = std::thread::Builder::new()
             .name("endu-paste-notice".into())
             .spawn(move || {
-                let _ = Command::new("notify-send")
-                    .args([
+                if send_dbus_notification(title, &body) {
+                    return;
+                }
+                let _ = run_status(
+                    "notify-send",
+                    &[
                         "--app-name=Endu",
                         "--expire-time=5000",
                         "--hint=int:transient:1",
                         title,
                         &body,
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                    ],
+                    None,
+                    IPC_TIMEOUT,
+                );
             });
     }
 

@@ -1133,6 +1133,10 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("Total timeout", "Timeout total"),
     ("Total timeout (s)", "Timeout total (s)"),
     (
+        "Total timeout may expire before all fallback retries finish; consider raising Total timeout (s)",
+        "El timeout total puede vencer antes de completar todos los reintentos del fallback; considera subir Timeout total (s)",
+    ),
+    (
         "Transcribe while recording. Silence trimming applies only to recorded-audio requests.",
         "Transcribe mientras grabas. El recorte de silencio solo se aplica a solicitudes con audio grabado.",
     ),

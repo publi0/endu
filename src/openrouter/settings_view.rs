@@ -1943,6 +1943,24 @@ impl OpenRouterSettings {
         let Some(advanced) = &self.advanced else {
             return div().into_any_element();
         };
+        let fallback_retries_warning = {
+            let retries = self.config.transcription.fallback_retries;
+            let backoff_secs = (0..retries)
+                .map(|i| match i {
+                    0 | 1 => 1,
+                    2 => 2,
+                    3 => 4,
+                    _ => 5,
+                })
+                .sum::<u64>();
+            let min_budget = self
+                .config
+                .transcription
+                .attempt_timeout_seconds
+                .saturating_mul(2)
+                .saturating_add(backoff_secs);
+            retries > 0 && self.config.transcription.total_timeout_seconds < min_budget
+        };
         div()
             .child(header)
             .child(collapsed_feedback)
@@ -1970,7 +1988,11 @@ impl OpenRouterSettings {
                     ))
                     .child(settings_row(
                         t("Fallback retries"),
-                        t("Extra retries on transient errors (429, 5xx, timeouts, network) for the last model in the chain, from 0 to 10"),
+                        if fallback_retries_warning {
+                            t("Total timeout may expire before all fallback retries finish; consider raising Total timeout (s)")
+                        } else {
+                            t("Extra retries on transient errors (429, 5xx, timeouts, network) for the last model in the chain, from 0 to 10")
+                        },
                         narrow(&advanced.fallback_retries),
                     ))
                     .child(settings_row(

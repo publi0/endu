@@ -261,6 +261,57 @@ pub fn autostart_desktop_enabled(content: &str, executable: &str) -> bool {
     exec_matches
 }
 
+/// Returns `true` for Linux terminal emulators whose default paste shortcut is
+/// `Ctrl+Shift+V` rather than `Ctrl+V` (where `Ctrl+V` is quoted-insert).
+pub fn is_linux_terminal_app(process_name: &str) -> bool {
+    let base = process_name
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "gnome-terminal"
+            | "gnome-terminal-server"
+            | "gnome-terminal-"
+            | "kgx"
+            | "ptyxis"
+            | "kitty"
+            | "alacritty"
+            | "wezterm"
+            | "wezterm-gui"
+            | "konsole"
+            | "foot"
+            | "footclient"
+            | "tilix"
+            | "ghostty"
+            | "xfce4-terminal"
+            | "mate-terminal"
+            | "terminator"
+            | "lxterminal"
+            | "qterminal"
+            | "guake"
+            | "yakuake"
+            | "rio"
+            | "contour"
+            | "blackbox"
+            | "warp-terminal"
+    )
+}
+
+/// Parses the version token from `endu --version` (e.g. `"voice-control 4.7.7\n"`).
+pub fn parse_cli_version_output(output: &str) -> Option<String> {
+    let token = output.split_whitespace().last()?.trim();
+    let version = token.strip_prefix('v').unwrap_or(token);
+    let mut parts = version.split('.');
+    let valid = parts.next()?.parse::<u64>().is_ok()
+        && parts.next()?.parse::<u64>().is_ok()
+        && parts.next()?.parse::<u64>().is_ok()
+        && parts.next().is_none();
+    valid.then(|| version.to_owned())
+}
+
 /// Encodes a freedesktop Startup Notification `remove:` broadcast payload
 /// (`remove: ID="<escaped>"\0`) into 20-byte X11 `ClientMessage` chunks.
 /// Returns an empty list if `startup_id` is empty or contains only control bytes.
@@ -652,6 +703,43 @@ eDP-1 connected 1920x1080+1920+0 (normal) 309mm x 174mm";
             .collect();
         let nul = escaped.iter().position(|&b| b == 0).unwrap();
         assert_eq!(&escaped[..nul], br#"remove: ID="a\"b\\c""#);
+    }
+
+    #[test]
+    fn recognizes_linux_terminals_and_cli_version_output() {
+        for terminal in [
+            "kitty",
+            "gnome-terminal-server",
+            "gnome-terminal-",
+            "/usr/bin/alacritty",
+            "wezterm-gui",
+            "konsole",
+            "ghostty",
+            "ptyxis",
+            "kgx",
+        ] {
+            assert!(
+                is_linux_terminal_app(terminal),
+                "expected {terminal} to use Ctrl+Shift+V"
+            );
+        }
+        for regular in ["firefox", "chrome", "code", "slack", "nautilus", ""] {
+            assert!(
+                !is_linux_terminal_app(regular),
+                "expected {regular} to use Ctrl+V"
+            );
+        }
+
+        assert_eq!(
+            parse_cli_version_output("voice-control 4.7.7\n"),
+            Some("4.7.7".into())
+        );
+        assert_eq!(
+            parse_cli_version_output("endu v4.8.0"),
+            Some("4.8.0".into())
+        );
+        assert_eq!(parse_cli_version_output(""), None);
+        assert_eq!(parse_cli_version_output("voice-control dev"), None);
     }
 
     #[test]

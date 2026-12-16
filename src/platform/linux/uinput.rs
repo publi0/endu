@@ -15,7 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::key_events::EV_KEY;
-use super::keymap::{KEY_ENTER, KEY_LEFTCTRL, KEY_V};
+use super::keymap::{KEY_ENTER, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_V};
 
 const EV_SYN: u16 = 0x00;
 const SYN_REPORT: u16 = 0x00;
@@ -73,6 +73,7 @@ impl VirtualKeyboard {
             if libc::ioctl(fd, UI_SET_EVBIT as _, libc::c_int::from(EV_KEY)) < 0
                 || libc::ioctl(fd, UI_SET_EVBIT as _, libc::c_int::from(EV_SYN)) < 0
                 || libc::ioctl(fd, UI_SET_KEYBIT as _, libc::c_int::from(KEY_LEFTCTRL)) < 0
+                || libc::ioctl(fd, UI_SET_KEYBIT as _, libc::c_int::from(KEY_LEFTSHIFT)) < 0
                 || libc::ioctl(fd, UI_SET_KEYBIT as _, libc::c_int::from(KEY_V)) < 0
                 || libc::ioctl(fd, UI_SET_KEYBIT as _, libc::c_int::from(KEY_ENTER)) < 0
             {
@@ -119,29 +120,60 @@ impl VirtualKeyboard {
         self.emit(EV_SYN, SYN_REPORT, 0)
     }
 
-    fn send_ctrl_v(&mut self) -> bool {
-        if !self.emit(EV_KEY, KEY_LEFTCTRL, 1) || !self.sync() {
+    fn send_paste(&mut self, with_shift: bool) -> bool {
+        let ctrl_emitted = self.emit(EV_KEY, KEY_LEFTCTRL, 1);
+        let ctrl_synced = ctrl_emitted && self.sync();
+        if !ctrl_emitted {
             return false;
         }
-        thread::sleep(Duration::from_millis(8));
-        let v_down = self.emit(EV_KEY, KEY_V, 1) && self.sync();
-        if v_down {
+        let mut shift_emitted = false;
+        let mut shift_synced = !with_shift;
+        let mut v_emitted = false;
+        let mut v_synced = false;
+
+        if ctrl_synced {
+            thread::sleep(Duration::from_millis(8));
+            if with_shift {
+                shift_emitted = self.emit(EV_KEY, KEY_LEFTSHIFT, 1);
+                shift_synced = shift_emitted && self.sync();
+                if shift_synced {
+                    thread::sleep(Duration::from_millis(8));
+                }
+            }
+            if shift_synced {
+                v_emitted = self.emit(EV_KEY, KEY_V, 1);
+                v_synced = v_emitted && self.sync();
+                if v_synced {
+                    thread::sleep(Duration::from_millis(8));
+                }
+            }
+        }
+
+        // Always emit releases for every key whose press write succeeded, even
+        // if a sync failed, so no key stays stuck on the virtual device.
+        let v_up = !v_emitted || (self.emit(EV_KEY, KEY_V, 0) & self.sync());
+        if v_emitted {
             thread::sleep(Duration::from_millis(8));
         }
-        // Always release both keys with spacing and without short-circuiting so
-        // Ctrl never remains stuck on the virtual device after a partial write.
-        let v_up = !v_down || (self.emit(EV_KEY, KEY_V, 0) & self.sync());
-        thread::sleep(Duration::from_millis(8));
+        let shift_up = !shift_emitted || (self.emit(EV_KEY, KEY_LEFTSHIFT, 0) & self.sync());
+        if shift_emitted {
+            thread::sleep(Duration::from_millis(8));
+        }
         let ctrl_up = self.emit(EV_KEY, KEY_LEFTCTRL, 0) & self.sync();
-        v_down && v_up && ctrl_up
+        ctrl_synced && shift_synced && v_synced && v_up && shift_up && ctrl_up
     }
 
     fn send_return(&mut self) -> bool {
-        if !self.emit(EV_KEY, KEY_ENTER, 1) || !self.sync() {
+        let emitted = self.emit(EV_KEY, KEY_ENTER, 1);
+        if !emitted {
             return false;
         }
-        thread::sleep(Duration::from_millis(8));
-        self.emit(EV_KEY, KEY_ENTER, 0) & self.sync()
+        let synced = self.sync();
+        if synced {
+            thread::sleep(Duration::from_millis(8));
+        }
+        let released = self.emit(EV_KEY, KEY_ENTER, 0) & self.sync();
+        synced && released
     }
 }
 
@@ -166,7 +198,13 @@ fn with_keyboard(f: impl FnOnce(&mut VirtualKeyboard) -> bool) -> bool {
     let Some(keyboard) = guard.as_mut() else {
         return false;
     };
-    f(keyboard)
+    let ok = f(keyboard);
+    if !ok {
+        // Destroy and clear the virtual keyboard on any write failure so a
+        // partially written press can never remain latched across later posts.
+        *guard = None;
+    }
+    ok
 }
 
 /// Pre-opens the virtual keyboard on a background thread so Mutter/libinput
@@ -179,8 +217,8 @@ pub fn warm_up() {
         });
 }
 
-pub fn send_ctrl_v() -> bool {
-    with_keyboard(VirtualKeyboard::send_ctrl_v)
+pub fn send_paste(with_shift: bool) -> bool {
+    with_keyboard(|kb| kb.send_paste(with_shift))
 }
 
 pub fn send_return() -> bool {

@@ -1467,6 +1467,7 @@ impl Chain<'_> {
                                 allow_same_model_retry,
                                 fallback_retry_count,
                                 self.config.transcription.fallback_retries,
+                                false,
                                 None,
                                 self.config.transcription.rate_limit_retry_max_wait_ms,
                                 available,
@@ -1532,6 +1533,7 @@ impl Chain<'_> {
                                     allow_same_model_retry,
                                     fallback_retry_count,
                                     self.config.transcription.fallback_retries,
+                                    status == Some(429),
                                     live_retry_after,
                                     self.config.transcription.rate_limit_retry_max_wait_ms,
                                     available,
@@ -1539,6 +1541,19 @@ impl Chain<'_> {
                             {
                                 if status == Some(429) {
                                     progress.note_rate_limit_retry(model);
+                                } else {
+                                    progress.fail(
+                                        id,
+                                        kind,
+                                        &status.map_or_else(
+                                            || "realtime transcription failed".into(),
+                                            |status| {
+                                                format!(
+                                                    "HTTP {status}: realtime transcription failed"
+                                                )
+                                            },
+                                        ),
+                                    );
                                 }
                                 sleep(wait);
                                 spent = spent.saturating_add(wait);
@@ -1724,6 +1739,7 @@ impl Chain<'_> {
                                     allow_same_model_retry,
                                     fallback_retry_count,
                                     self.config.transcription.fallback_retries,
+                                    false,
                                     None,
                                     self.config.transcription.rate_limit_retry_max_wait_ms,
                                     available,
@@ -1790,6 +1806,7 @@ impl Chain<'_> {
                                 allow_same_model_retry,
                                 fallback_retry_count,
                                 self.config.transcription.fallback_retries,
+                                response.status == 429,
                                 response.retry_after,
                                 self.config.transcription.rate_limit_retry_max_wait_ms,
                                 available,
@@ -1797,6 +1814,15 @@ impl Chain<'_> {
                         {
                             if response.status == 429 {
                                 progress.note_rate_limit_retry(model);
+                            } else {
+                                progress.fail(
+                                    id,
+                                    ErrorKind::from_status(response.status),
+                                    &format!(
+                                        "HTTP {}: transcription request failed",
+                                        response.status
+                                    ),
+                                );
                             }
                             sleep(wait);
                             spent = spent.saturating_add(wait);
@@ -1868,6 +1894,7 @@ impl Chain<'_> {
                                 allow_same_model_retry,
                                 fallback_retry_count,
                                 self.config.transcription.fallback_retries,
+                                false,
                                 None,
                                 self.config.transcription.rate_limit_retry_max_wait_ms,
                                 available,
@@ -1912,12 +1939,13 @@ fn fallback_retry_backoff(attempt: u64) -> Duration {
 }
 
 /// Computes the backoff wait for an explicit insistent retry on the last model
-/// in the chain (`fallback_retries > 0`), respecting `Retry-After` and the
-/// remaining total chain deadline.
+/// in the chain (`fallback_retries > 0`), respecting `rate_limit_retry_max_wait_ms`
+/// for HTTP 429 (`0` disables 429 retries) and the remaining total chain deadline.
 fn fallback_retry_wait(
     allow_same_model_retry: bool,
     retries_used: u64,
     max_retries: u64,
+    is_rate_limit: bool,
     retry_after: Option<Duration>,
     rate_limit_max_wait_ms: u64,
     available: Duration,
@@ -1926,7 +1954,17 @@ fn fallback_retry_wait(
         return None;
     }
     let backoff = fallback_retry_backoff(retries_used);
-    let wait = if let Some(ra) = retry_after {
+    let wait = if is_rate_limit {
+        if rate_limit_max_wait_ms == 0 {
+            return None;
+        }
+        let cap = Duration::from_millis(rate_limit_max_wait_ms);
+        let wait = retry_after.unwrap_or(Duration::from_secs(1)).max(backoff);
+        if wait > cap {
+            return None;
+        }
+        wait
+    } else if let Some(ra) = retry_after {
         let cap = Duration::from_millis(rate_limit_max_wait_ms).max(Duration::from_secs(5));
         if ra > cap {
             return None;
@@ -5940,6 +5978,7 @@ mod tests {
         ];
         config.transcription.attempt_timeout_seconds = 10;
         config.transcription.total_timeout_seconds = 60;
+        config.transcription.rate_limit_retry_max_wait_ms = 5_000;
         config.transcription.fallback_retries = 3;
         config.transcription.trim_silence = false;
 
@@ -6040,5 +6079,96 @@ mod tests {
         assert!(err.is_err());
         assert_eq!(permanent_calls, 1);
         assert_eq!(permanent_sleeps, 0);
+
+        // HTTP 503 with Retry-After honors the server wait when within the cap.
+        let mut retry_after_sleeps = Vec::new();
+        let mut attempts_503 = 0usize;
+        let ok = transcribe_configured(
+            &speech,
+            &Snapshot::default(),
+            None,
+            &config,
+            &mut |request, _| {
+                if request.provider == Provider::OpenAi {
+                    return (
+                        Ok(response(503, "primary down", None)),
+                        Duration::from_millis(10),
+                    );
+                }
+                attempts_503 += 1;
+                if attempts_503 == 1 {
+                    (
+                        Ok(response(503, "retry later", Some(Duration::from_secs(2)))),
+                        Duration::from_millis(10),
+                    )
+                } else {
+                    (
+                        Ok(response(200, r#"{"text":"ok after 503"}"#, None)),
+                        Duration::from_millis(10),
+                    )
+                }
+            },
+            &mut |_, _, _, _| panic!("unexpected realtime call"),
+            &mut |wait| retry_after_sleeps.push(wait),
+        )
+        .unwrap();
+        assert_eq!(ok.text, "ok after 503");
+        assert_eq!(retry_after_sleeps, [Duration::from_secs(2)]);
+
+        // HTTP 429 must still obey rate_limit_retry_max_wait_ms even when fallback_retries > 0.
+        let mut no_429_config = config.clone();
+        no_429_config.transcription.rate_limit_retry_max_wait_ms = 0;
+        let mut calls_429 = 0usize;
+        let err_429 = transcribe_configured(
+            &speech,
+            &Snapshot::default(),
+            None,
+            &no_429_config,
+            &mut |request, _| {
+                if request.provider == Provider::OpenAi {
+                    return (
+                        Ok(response(503, "primary down", None)),
+                        Duration::from_millis(10),
+                    );
+                }
+                calls_429 += 1;
+                (
+                    Ok(response(429, "rate limited", Some(Duration::from_secs(1)))),
+                    Duration::from_millis(10),
+                )
+            },
+            &mut |_, _, _, _| panic!("unexpected realtime call"),
+            &mut |_| panic!("429 retry must stay disabled when rate_limit_retry_max_wait_ms=0"),
+        );
+        assert!(err_429.is_err());
+        assert_eq!(calls_429, 1);
+
+        // A 429 Retry-After exceeding a 2s cap must not be inflated to 5s.
+        let mut tight_429_config = config.clone();
+        tight_429_config.transcription.rate_limit_retry_max_wait_ms = 2_000;
+        let mut tight_calls = 0usize;
+        let err_tight = transcribe_configured(
+            &speech,
+            &Snapshot::default(),
+            None,
+            &tight_429_config,
+            &mut |request, _| {
+                if request.provider == Provider::OpenAi {
+                    return (
+                        Ok(response(503, "primary down", None)),
+                        Duration::from_millis(10),
+                    );
+                }
+                tight_calls += 1;
+                (
+                    Ok(response(429, "rate limited", Some(Duration::from_secs(3)))),
+                    Duration::from_millis(10),
+                )
+            },
+            &mut |_, _, _, _| panic!("unexpected realtime call"),
+            &mut |_| panic!("429 Retry-After above cap must not sleep"),
+        );
+        assert!(err_tight.is_err());
+        assert_eq!(tight_calls, 1);
     }
 }

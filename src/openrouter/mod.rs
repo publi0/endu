@@ -105,10 +105,11 @@ pub struct TranscriptionConfig {
     /// A 429 whose Retry-After is at most this long is retried once on the
     /// same model when no fallback model follows it. Zero disables the retry.
     pub rate_limit_retry_max_wait_ms: u64,
-    /// Extra retries on transient failures (429, 408, 5xx, timeout, network,
-    /// empty response) for the last model in the chain (the fallback model, or
-    /// the primary when no fallback is configured). Zero keeps the default
-    /// single attempt.
+    /// Opt-in extra retries on transient failures (429, 408, 5xx, timeout,
+    /// network, empty response) for the last model in the chain (the fallback
+    /// model, or the primary when no fallback is configured). Zero keeps the
+    /// default behavior (single attempt plus legacy 429/Opus/hint handling).
+    /// Setting this above zero explicitly accepts resending timed-out requests.
     pub fallback_retries: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
@@ -165,6 +166,21 @@ impl Config {
 
 pub fn config_path() -> Result<PathBuf> {
     Ok(crate::app_paths::support_dir()?.join(CONFIG_FILE))
+}
+
+/// Read-only lookup of the configured transcription language without writing
+/// template files or mutating provider runtime state (safe for tray menus).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn configured_language() -> String {
+    let Ok(path) = config_path() else {
+        return AUTO_LANGUAGE.to_owned();
+    };
+    let Ok(bytes) = fs::read(&path) else {
+        return AUTO_LANGUAGE.to_owned();
+    };
+    serde_json::from_slice::<Config>(&bytes)
+        .map(|config| config.transcription.language)
+        .unwrap_or_else(|_| AUTO_LANGUAGE.to_owned())
 }
 
 /// Read the configuration, writing a commented-by-example template on first

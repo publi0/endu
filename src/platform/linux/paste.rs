@@ -270,41 +270,72 @@ fn send_return_raw() -> bool {
     }
 }
 
+fn pid_is_terminal(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        && super::parsers::is_linux_terminal_app(&comm)
+    {
+        return true;
+    }
+    if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/exe"))
+        && let Some(raw) = path.to_str()
+        && super::parsers::is_linux_terminal_app(super::parsers::strip_deleted_suffix(raw))
+    {
+        return true;
+    }
+    // Wrapper-hosted terminals (e.g. `python3 /usr/bin/terminator`, `guake`)
+    // report the interpreter in `comm`/`exe`, with the terminal script in `cmdline`.
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .ok()
+        .is_some_and(|bytes| {
+            bytes
+                .split(|&b| b == 0)
+                .take(4)
+                .filter_map(|arg| std::str::from_utf8(arg).ok())
+                .any(super::parsers::is_linux_terminal_app)
+        })
+}
+
 pub fn post_paste(pid: i32) -> Result<()> {
-    // Only inject Ctrl+V into a verified destination process; unidentified
-    // native Wayland windows fall back to leaving the transcript on the
-    // clipboard with a ready-to-paste notice.
+    // Only inject Ctrl+V (or Ctrl+Shift+V in terminal emulators) into a
+    // verified destination process; unidentified native Wayland windows fall
+    // back to leaving the transcript on the clipboard with a ready-to-paste notice.
     if pid == super::foreground::WAYLAND_UNIDENTIFIED_PID {
         bail!("cannot verify the foreground process on this Wayland session before pasting");
     }
     ready_to_post(pid)?;
+    let use_shift = pid_is_terminal(pid);
     let ok = if is_wayland() {
         // Native /dev/uinput works on GNOME/Mutter (RHEL 9) without extra
         // tools; fall back to wtype (wlroots, skipped on GNOME) or ydotool.
-        super::uinput::send_ctrl_v()
-            || (!super::util::is_gnome()
-                && run_status(
-                    "wtype",
-                    &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
-                    None,
-                    IPC_TIMEOUT,
-                ))
-            || run_status(
-                "ydotool",
-                &["key", "29:1", "47:1", "47:0", "29:0"],
-                None,
-                IPC_TIMEOUT,
-            )
+        let wtype_args: &[&str] = if use_shift {
+            &[
+                "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl",
+            ]
+        } else {
+            &["-M", "ctrl", "-k", "v", "-m", "ctrl"]
+        };
+        let ydotool_args: &[&str] = if use_shift {
+            &["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"]
+        } else {
+            &["key", "29:1", "47:1", "47:0", "29:0"]
+        };
+        super::uinput::send_paste(use_shift)
+            || (!super::util::is_gnome() && run_status("wtype", wtype_args, None, IPC_TIMEOUT))
+            || run_status("ydotool", ydotool_args, None, IPC_TIMEOUT)
     } else {
         // In-process XTEST works on Xorg without root or `xdotool`.
-        super::x11::send_ctrl_v()
+        let xdotool_chord = if use_shift { "ctrl+shift+v" } else { "ctrl+v" };
+        super::x11::send_paste(use_shift)
             || run_status(
                 "xdotool",
-                &["key", "--clearmodifiers", "ctrl+v"],
+                &["key", "--clearmodifiers", xdotool_chord],
                 None,
                 IPC_TIMEOUT,
             )
-            || super::uinput::send_ctrl_v()
+            || super::uinput::send_paste(use_shift)
     };
     if ok {
         Ok(())
