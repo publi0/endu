@@ -151,6 +151,7 @@ Comment=Dictation through your speech providers
 Exec="$target"
 Icon=$icon_value
 Terminal=false
+StartupNotify=false
 Categories=Utility;Audio;AudioVideo;
 Keywords=dictation;voice;speech;microphone;transcription;
 StartupWMClass=endu

@@ -15,6 +15,8 @@ pub mod app {
 
     pub fn attach_parent_console() {}
 
+    pub fn complete_startup_notification() {}
+
     pub const HAS_DOCK: bool = false;
 
     pub fn play_alert(_sound: &str, _volume: f32) {}

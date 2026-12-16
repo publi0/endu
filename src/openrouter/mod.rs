@@ -105,6 +105,11 @@ pub struct TranscriptionConfig {
     /// A 429 whose Retry-After is at most this long is retried once on the
     /// same model when no fallback model follows it. Zero disables the retry.
     pub rate_limit_retry_max_wait_ms: u64,
+    /// Extra retries on transient failures (429, 408, 5xx, timeout, network,
+    /// empty response) for the last model in the chain (the fallback model, or
+    /// the primary when no fallback is configured). Zero keeps the default
+    /// single attempt.
+    pub fallback_retries: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     /// Cut silence before sending: leading and trailing silence is removed,
@@ -137,6 +142,7 @@ impl Default for TranscriptionConfig {
             total_timeout_seconds: 30,
             chunk_seconds: 120,
             rate_limit_retry_max_wait_ms: 2_000,
+            fallback_retries: 0,
             temperature: Some(0.0),
             trim_silence: true,
         }

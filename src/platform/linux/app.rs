@@ -22,6 +22,10 @@ pub fn on_main_thread() -> bool {
 
 pub fn attach_parent_console() {}
 
+pub fn complete_startup_notification() {
+    super::x11::complete_startup_notification();
+}
+
 pub fn set_dock_icon_visible(_visible: bool) {}
 
 pub fn hide_application() {}

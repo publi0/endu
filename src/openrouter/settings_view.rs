@@ -148,6 +148,7 @@ struct AdvancedInputs {
     total_timeout: Entity<TextInput>,
     chunk_seconds: Entity<TextInput>,
     rate_limit_wait: Entity<TextInput>,
+    fallback_retries: Entity<TextInput>,
 }
 
 pub struct OpenRouterSettings {
@@ -301,6 +302,7 @@ impl OpenRouterSettings {
                 total_timeout: field(|| "30", &form.total_timeout_seconds, cx),
                 chunk_seconds: field(|| "120", &form.chunk_seconds, cx),
                 rate_limit_wait: field(|| "2000", &form.rate_limit_retry_max_wait_ms, cx),
+                fallback_retries: field(|| "0", &form.fallback_retries, cx),
             }
         });
         let mut view = Self {
@@ -1032,6 +1034,7 @@ impl OpenRouterSettings {
             total_timeout_seconds: text(&advanced.total_timeout),
             chunk_seconds: text(&advanced.chunk_seconds),
             rate_limit_retry_max_wait_ms: text(&advanced.rate_limit_wait),
+            fallback_retries: text(&advanced.fallback_retries),
             temperature: self.advanced_saved.temperature.clone(),
         }
     }
@@ -1052,6 +1055,7 @@ impl OpenRouterSettings {
             &form.rate_limit_retry_max_wait_ms,
             cx,
         );
+        set(&advanced.fallback_retries, &form.fallback_retries, cx);
     }
 
     fn save_advanced(&mut self, cx: &mut Context<Self>) {
@@ -1963,6 +1967,11 @@ impl OpenRouterSettings {
                         t("Rate-limit retry (ms)"),
                         t("A 429 asking to wait at most this long is retried once when no fallback is available; 0 disables it"),
                         narrow(&advanced.rate_limit_wait),
+                    ))
+                    .child(settings_row(
+                        t("Fallback retries"),
+                        t("Extra retries on transient errors (429, 5xx, timeouts, network) for the last model in the chain, from 0 to 10"),
+                        narrow(&advanced.fallback_retries),
                     ))
                     .child(settings_row(
                         t("OpenRouter API URL"),

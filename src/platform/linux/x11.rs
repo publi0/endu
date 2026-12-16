@@ -16,8 +16,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{
-    self, Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, KEY_PRESS_EVENT,
-    KEY_RELEASE_EVENT, PropMode, SelectionNotifyEvent, Window, WindowClass,
+    self, Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask,
+    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, PropMode, SelectionNotifyEvent, Window, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -71,6 +71,61 @@ const XI_ALL_MASTER_DEVICES: u16 = 1;
 
 pub fn has_display() -> bool {
     std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+/// Completes any pending freedesktop Startup Notification (`DESKTOP_STARTUP_ID`)
+/// so GNOME Shell / Mutter immediately clears the busy loading cursor instead
+/// of keeping it spinning for 15–60 seconds when launched from Activities or a
+/// launcher (including when a second instance forwards `"show"` and exits).
+pub fn complete_startup_notification() {
+    let Ok(startup_id) = std::env::var("DESKTOP_STARTUP_ID") else {
+        return;
+    };
+    let chunks = super::parsers::format_startup_notify_remove_chunks(&startup_id);
+    if chunks.is_empty() || !has_display() {
+        return;
+    }
+    let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+        return;
+    };
+    let Some(screen) = conn.setup().roots.get(screen_num) else {
+        return;
+    };
+    let root = screen.root;
+    let (Some(begin_atom), Some(info_atom)) = (
+        intern_atom(&conn, b"_NET_STARTUP_INFO_BEGIN"),
+        intern_atom(&conn, b"_NET_STARTUP_INFO"),
+    ) else {
+        return;
+    };
+    let Ok(window) = conn.generate_id() else {
+        return;
+    };
+    if conn
+        .create_window(
+            COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            -100,
+            -100,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .is_err()
+    {
+        return;
+    }
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        let msg_type = if index == 0 { begin_atom } else { info_atom };
+        let event = ClientMessageEvent::new(8, window, msg_type, chunk);
+        let _ = conn.send_event(false, root, EventMask::PROPERTY_CHANGE, event);
+    }
+    let _ = conn.destroy_window(window);
+    let _ = conn.sync();
 }
 
 // ---------------------------------------------------------------------------

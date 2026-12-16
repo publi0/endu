@@ -115,6 +115,7 @@ elif cmd == "reset-recursively":
             self.assertTrue((bin_dir / "endu").is_file())
             desktop = (home / ".local/share/applications/endu.desktop").read_text(encoding="utf-8")
             self.assertIn("StartupWMClass=endu", desktop)
+            self.assertIn("StartupNotify=false", desktop)
             self.assertIn("[Desktop Action Quit]", desktop)
             autostart = (home / ".config/autostart/endu.desktop").read_text(encoding="utf-8")
             self.assertIn("--autostart", autostart)

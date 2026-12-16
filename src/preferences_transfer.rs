@@ -161,6 +161,8 @@ struct TranscriptionPreferences {
     total_timeout_seconds: u64,
     chunk_seconds: u64,
     rate_limit_retry_max_wait_ms: u64,
+    #[serde(default)]
+    fallback_retries: u64,
     temperature: Option<f32>,
     trim_silence: bool,
 }
@@ -402,6 +404,7 @@ impl PreferenceBundle {
             || !(1..=1_800).contains(&transcription.total_timeout_seconds)
             || !(10..=200).contains(&transcription.chunk_seconds)
             || transcription.rate_limit_retry_max_wait_ms > 60_000
+            || transcription.fallback_retries > 10
         {
             bail!("Transcription limits must match the supported Advanced settings ranges.");
         }
@@ -671,6 +674,7 @@ impl TranscriptionPreferences {
             total_timeout_seconds: config.total_timeout_seconds,
             chunk_seconds: config.chunk_seconds,
             rate_limit_retry_max_wait_ms: config.rate_limit_retry_max_wait_ms,
+            fallback_retries: config.fallback_retries,
             temperature: config.temperature,
             trim_silence: config.trim_silence,
         }
@@ -701,6 +705,7 @@ impl TranscriptionPreferences {
             total_timeout_seconds: self.total_timeout_seconds,
             chunk_seconds: self.chunk_seconds,
             rate_limit_retry_max_wait_ms: self.rate_limit_retry_max_wait_ms,
+            fallback_retries: self.fallback_retries,
             temperature: self.temperature,
             trim_silence: self.trim_silence,
         }
@@ -1139,6 +1144,7 @@ mod tests {
             ("/transcription/total_timeout_seconds", json!(1801)),
             ("/transcription/chunk_seconds", json!(201)),
             ("/transcription/rate_limit_retry_max_wait_ms", json!(60001)),
+            ("/transcription/fallback_retries", json!(11)),
             ("/transcription/temperature", json!(2)),
         ] {
             let mut value = base.clone();

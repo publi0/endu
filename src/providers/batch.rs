@@ -1399,6 +1399,7 @@ impl Chain<'_> {
                 continue;
             }
             let mut rate_retried = false;
+            let mut fallback_retry_count: u64 = 0;
             let mut without_hints = false;
             // Set once this model's Opus upload was answered: every later
             // request in this loop sends the WAV, whatever the shared set says.
@@ -1435,7 +1436,7 @@ impl Chain<'_> {
                                 result.keyword_count,
                                 Ok(result.latency_ms),
                                 None,
-                                rate_retried || without_hints,
+                                rate_retried || without_hints || fallback_retry_count > 0,
                             );
                             progress.telemetry.used_fallback |= model_index > 0;
                             progress.execution(model, false, result.keyword_count, true, None);
@@ -1453,7 +1454,7 @@ impl Chain<'_> {
                                 result.keyword_count,
                                 Err(ErrorKind::InvalidResponse),
                                 None,
-                                rate_retried || without_hints,
+                                rate_retried || without_hints || fallback_retry_count > 0,
                             );
                             progress.execution(model, false, result.keyword_count, false, None);
                             progress.fail(
@@ -1461,6 +1462,21 @@ impl Chain<'_> {
                                 ErrorKind::InvalidResponse,
                                 "empty transcription response",
                             );
+                            let available = self.remaining(started, initial_spent, spent);
+                            if let Some(wait) = fallback_retry_wait(
+                                allow_same_model_retry,
+                                fallback_retry_count,
+                                self.config.transcription.fallback_retries,
+                                None,
+                                self.config.transcription.rate_limit_retry_max_wait_ms,
+                                available,
+                            ) {
+                                sleep(wait);
+                                spent = spent.saturating_add(wait);
+                                check_cancelled(self.cancelled)?;
+                                fallback_retry_count += 1;
+                                continue;
+                            }
                             break;
                         }
                         Err(error) => {
@@ -1471,16 +1487,16 @@ impl Chain<'_> {
                             {
                                 super::keys::invalidate(model.provider);
                             }
+                            let kind =
+                                live_error.map_or(ErrorKind::Network, |error| error.error_kind);
                             if live_error.is_none_or(|error| error.attempted) {
-                                let kind =
-                                    live_error.map_or(ErrorKind::Network, |error| error.error_kind);
                                 progress.attempt(
                                     model,
                                     RequestMode::Recorded,
                                     live_error.map_or(0, |error| error.keyword_count),
                                     Err(kind),
                                     None,
-                                    rate_retried || without_hints,
+                                    rate_retried || without_hints || fallback_retry_count > 0,
                                 );
                             }
                             progress.execution(
@@ -1506,8 +1522,31 @@ impl Chain<'_> {
                                 break;
                             }
                             let available = self.remaining(started, initial_spent, spent);
-                            let retry_wait = live_error
-                                .and_then(|error| error.retry_after)
+                            let live_retry_after = live_error.and_then(|error| error.retry_after);
+                            let transient_live = status.map_or_else(
+                                || is_transient_transport_error(kind),
+                                is_transient_http_status,
+                            );
+                            if transient_live
+                                && let Some(wait) = fallback_retry_wait(
+                                    allow_same_model_retry,
+                                    fallback_retry_count,
+                                    self.config.transcription.fallback_retries,
+                                    live_retry_after,
+                                    self.config.transcription.rate_limit_retry_max_wait_ms,
+                                    available,
+                                )
+                            {
+                                if status == Some(429) {
+                                    progress.note_rate_limit_retry(model);
+                                }
+                                sleep(wait);
+                                spent = spent.saturating_add(wait);
+                                check_cancelled(self.cancelled)?;
+                                fallback_retry_count += 1;
+                                continue;
+                            }
+                            let retry_wait = live_retry_after
                                 .unwrap_or(Duration::from_secs(1))
                                 .max(Duration::from_millis(250));
                             let max_wait = Duration::from_millis(
@@ -1516,18 +1555,20 @@ impl Chain<'_> {
                             if allow_same_model_retry
                                 && status == Some(429)
                                 && !rate_retried
+                                && self.config.transcription.fallback_retries == 0
                                 && retry_wait <= max_wait
                                 && available > retry_wait
                             {
                                 progress.note_rate_limit_retry(model);
                                 sleep(retry_wait);
                                 spent = spent.saturating_add(retry_wait);
+                                check_cancelled(self.cancelled)?;
                                 rate_retried = true;
                                 continue;
                             }
                             progress.fail(
                                 id,
-                                live_error.map_or(ErrorKind::Network, |error| error.error_kind),
+                                kind,
                                 &status.map_or_else(
                                     || "realtime transcription failed".into(),
                                     |status| {
@@ -1618,7 +1659,10 @@ impl Chain<'_> {
                                     request.keyword_count,
                                     Ok(latency.as_millis() as u64),
                                     cost,
-                                    rate_retried || without_hints || opus_retried,
+                                    rate_retried
+                                        || without_hints
+                                        || opus_retried
+                                        || fallback_retry_count > 0,
                                 );
                                 progress.telemetry.used_fallback |= model_index > 0;
                                 progress.execution(model, false, request.keyword_count, true, cost);
@@ -1642,7 +1686,10 @@ impl Chain<'_> {
                                     request.keyword_count,
                                     Err(ErrorKind::InvalidResponse),
                                     cost,
-                                    rate_retried || without_hints || opus_retried,
+                                    rate_retried
+                                        || without_hints
+                                        || opus_retried
+                                        || fallback_retry_count > 0,
                                 );
                                 progress.execution(
                                     model,
@@ -1672,6 +1719,21 @@ impl Chain<'_> {
                                     opus_unconfirmed = true;
                                     continue;
                                 }
+                                let available = self.remaining(started, initial_spent, spent);
+                                if let Some(wait) = fallback_retry_wait(
+                                    allow_same_model_retry,
+                                    fallback_retry_count,
+                                    self.config.transcription.fallback_retries,
+                                    None,
+                                    self.config.transcription.rate_limit_retry_max_wait_ms,
+                                    available,
+                                ) {
+                                    sleep(wait);
+                                    spent = spent.saturating_add(wait);
+                                    check_cancelled(self.cancelled)?;
+                                    fallback_retry_count += 1;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1683,7 +1745,10 @@ impl Chain<'_> {
                             request.keyword_count,
                             Err(ErrorKind::from_status(response.status)),
                             cost,
-                            rate_retried || without_hints || opus_retried,
+                            rate_retried
+                                || without_hints
+                                || opus_retried
+                                || fallback_retry_count > 0,
                         );
                         progress.execution(model, false, request.keyword_count, false, cost);
                         if response.status == 401 {
@@ -1719,11 +1784,31 @@ impl Chain<'_> {
                             }
                             break;
                         }
-                        let wait = response.retry_after.unwrap_or(Duration::from_secs(1));
                         let available = self.remaining(started, initial_spent, spent);
+                        if is_transient_http_status(response.status)
+                            && let Some(wait) = fallback_retry_wait(
+                                allow_same_model_retry,
+                                fallback_retry_count,
+                                self.config.transcription.fallback_retries,
+                                response.retry_after,
+                                self.config.transcription.rate_limit_retry_max_wait_ms,
+                                available,
+                            )
+                        {
+                            if response.status == 429 {
+                                progress.note_rate_limit_retry(model);
+                            }
+                            sleep(wait);
+                            spent = spent.saturating_add(wait);
+                            check_cancelled(self.cancelled)?;
+                            fallback_retry_count += 1;
+                            continue;
+                        }
+                        let wait = response.retry_after.unwrap_or(Duration::from_secs(1));
                         if allow_same_model_retry
                             && response.status == 429
                             && !rate_retried
+                            && self.config.transcription.fallback_retries == 0
                             && self.config.transcription.rate_limit_retry_max_wait_ms > 0
                             && wait
                                 <= Duration::from_millis(
@@ -1734,6 +1819,7 @@ impl Chain<'_> {
                             progress.note_rate_limit_retry(model);
                             sleep(wait);
                             spent = spent.saturating_add(wait);
+                            check_cancelled(self.cancelled)?;
                             rate_retried = true;
                             continue;
                         }
@@ -1759,7 +1845,10 @@ impl Chain<'_> {
                                 keyword_count,
                                 Err(kind),
                                 None,
-                                rate_retried || without_hints || opus_retried,
+                                rate_retried
+                                    || without_hints
+                                    || opus_retried
+                                    || fallback_retry_count > 0,
                             );
                         }
                         progress.execution(model, false, keyword_count, false, None);
@@ -1773,6 +1862,23 @@ impl Chain<'_> {
                                 _ => "transcription request could not complete",
                             },
                         );
+                        let available = self.remaining(started, initial_spent, spent);
+                        if is_transient_transport_error(kind)
+                            && let Some(wait) = fallback_retry_wait(
+                                allow_same_model_retry,
+                                fallback_retry_count,
+                                self.config.transcription.fallback_retries,
+                                None,
+                                self.config.transcription.rate_limit_retry_max_wait_ms,
+                                available,
+                            )
+                        {
+                            sleep(wait);
+                            spent = spent.saturating_add(wait);
+                            check_cancelled(self.cancelled)?;
+                            fallback_retry_count += 1;
+                            continue;
+                        }
                     }
                 }
                 break;
@@ -1784,6 +1890,52 @@ impl Chain<'_> {
         }
         .into())
     }
+}
+
+fn is_transient_http_status(status: u16) -> bool {
+    status == 408 || status == 429 || (500..=599).contains(&status)
+}
+
+fn is_transient_transport_error(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::Network | ErrorKind::Timeout)
+}
+
+fn fallback_retry_backoff(attempt: u64) -> Duration {
+    let ms = match attempt {
+        0 => 500,
+        1 => 1_000,
+        2 => 2_000,
+        3 => 4_000,
+        _ => 5_000,
+    };
+    Duration::from_millis(ms)
+}
+
+/// Computes the backoff wait for an explicit insistent retry on the last model
+/// in the chain (`fallback_retries > 0`), respecting `Retry-After` and the
+/// remaining total chain deadline.
+fn fallback_retry_wait(
+    allow_same_model_retry: bool,
+    retries_used: u64,
+    max_retries: u64,
+    retry_after: Option<Duration>,
+    rate_limit_max_wait_ms: u64,
+    available: Duration,
+) -> Option<Duration> {
+    if !allow_same_model_retry || retries_used >= max_retries {
+        return None;
+    }
+    let backoff = fallback_retry_backoff(retries_used);
+    let wait = if let Some(ra) = retry_after {
+        let cap = Duration::from_millis(rate_limit_max_wait_ms).max(Duration::from_secs(5));
+        if ra > cap {
+            return None;
+        }
+        ra.max(backoff)
+    } else {
+        backoff
+    };
+    (wait < available).then_some(wait)
 }
 
 fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
@@ -5776,5 +5928,117 @@ mod tests {
             .downcast_ref::<TransportFailure>()
             .expect("must classify as TransportFailure");
         assert_eq!(failure.0, ErrorKind::Timeout);
+    }
+
+    #[test]
+    fn fallback_retries_transient_failures_with_backoff_and_skips_primary_and_permanent_errors() {
+        let _ = take_samples();
+        let mut config = Config::default();
+        config.transcription.models = vec![
+            "openai::gpt-4o-transcribe".into(),
+            "openai/whisper-large-v3-turbo".into(),
+        ];
+        config.transcription.attempt_timeout_seconds = 10;
+        config.transcription.total_timeout_seconds = 60;
+        config.transcription.fallback_retries = 3;
+        config.transcription.trim_silence = false;
+
+        let speech: Vec<f32> = (0..SAMPLE_RATE as usize)
+            .map(|i| ((i as f32) * 0.1).sin() * 0.3)
+            .collect();
+        let mut seen = Vec::new();
+        let mut sleeps = Vec::new();
+        let mut fallback_attempt = 0usize;
+
+        let result = transcribe_configured(
+            &speech,
+            &Snapshot::default(),
+            None,
+            &config,
+            &mut |request, _| {
+                seen.push(request.provider);
+                if request.provider == Provider::OpenAi {
+                    // Primary fails once with 503; must move directly to fallback without retrying primary.
+                    return (
+                        Ok(response(503, "primary down", None)),
+                        Duration::from_millis(50),
+                    );
+                }
+                fallback_attempt += 1;
+                match fallback_attempt {
+                    1 => (
+                        Ok(response(503, "upstream busy", None)),
+                        Duration::from_millis(50),
+                    ),
+                    2 => (
+                        Err(TransportFailure(ErrorKind::Network, 0).into()),
+                        Duration::from_millis(50),
+                    ),
+                    3 => (
+                        Ok(response(429, "rate limited", Some(Duration::from_secs(3)))),
+                        Duration::from_millis(50),
+                    ),
+                    _ => (
+                        Ok(response(200, r#"{"text":"recovered after retries"}"#, None)),
+                        Duration::from_millis(40),
+                    ),
+                }
+            },
+            &mut |_, _, _, _| panic!("unexpected realtime call"),
+            &mut |wait| sleeps.push(wait),
+        )
+        .unwrap();
+
+        assert_eq!(result.text, "recovered after retries");
+        assert_eq!(
+            seen,
+            [
+                Provider::OpenAi,
+                Provider::OpenRouter,
+                Provider::OpenRouter,
+                Provider::OpenRouter,
+                Provider::OpenRouter,
+            ]
+        );
+        assert_eq!(
+            sleeps,
+            [
+                Duration::from_millis(500),
+                Duration::from_millis(1_000),
+                Duration::from_secs(3),
+            ]
+        );
+        let samples = take_samples();
+        let telemetry = samples[0].telemetry.as_ref().unwrap();
+        assert!(telemetry.used_fallback);
+        assert!(telemetry.retried);
+
+        // Permanent 400 / 401 errors must never be retried even with fallback_retries > 0.
+        let mut permanent_calls = 0usize;
+        let mut permanent_sleeps = 0usize;
+        let err = transcribe_configured(
+            &speech,
+            &Snapshot::default(),
+            None,
+            &config,
+            &mut |request, _| {
+                if request.provider == Provider::OpenAi {
+                    return (
+                        Ok(response(503, "primary down", None)),
+                        Duration::from_millis(10),
+                    );
+                }
+                permanent_calls += 1;
+                (
+                    Ok(response(400, "bad request", None)),
+                    Duration::from_millis(10),
+                )
+            },
+            &mut |_, _, _, _| panic!("unexpected realtime call"),
+            &mut |_| permanent_sleeps += 1,
+        );
+        assert!(err.is_err());
+        assert_eq!(permanent_calls, 1);
+        assert_eq!(permanent_sleeps, 0);
     }
 }

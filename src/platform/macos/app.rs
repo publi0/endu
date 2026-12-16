@@ -24,6 +24,8 @@ pub fn on_main_thread() -> bool {
     MainThreadMarker::new().is_some()
 }
 
+pub fn complete_startup_notification() {}
+
 /// Whether the user asked the system to reduce motion.
 pub fn reduce_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()

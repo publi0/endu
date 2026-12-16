@@ -396,6 +396,10 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("Example", "Exemplo"),
     ("Export", "Exportar"),
     (
+        "Extra retries on transient errors (429, 5xx, timeouts, network) for the last model in the chain, from 0 to 10",
+        "Tentativas extras em erros transitórios (429, 5xx, timeouts, rede) para o último modelo da cadeia, de 0 a 10",
+    ),
+    (
         "Fades system audio out and back in quickly; preserves detected manual volume changes",
         "Abaixa e devolve o áudio do sistema rapidamente e preserva mudanças manuais de volume detectadas",
     ),
@@ -410,6 +414,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Recebe o arquivo gravado; precisa aceitar arquivos de áudio.",
     ),
     ("Fallback removed.", "Fallback removido."),
+    ("Fallback retries", "Tentativas extras no fallback"),
     ("Feb", "fev"),
     ("File", "Arquivo"),
     (

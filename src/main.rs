@@ -183,6 +183,7 @@ fn main() -> Result<()> {
             preview_dictation,
             autostart,
         } => {
+            platform::app::complete_startup_notification();
             let autostart = autostart || top_autostart;
             let _instance = match instance::acquire("listener") {
                 Ok(guard) => guard,

@@ -261,6 +261,27 @@ pub fn autostart_desktop_enabled(content: &str, executable: &str) -> bool {
     exec_matches
 }
 
+/// Encodes a freedesktop Startup Notification `remove:` broadcast payload
+/// (`remove: ID="<escaped>"\0`) into 20-byte X11 `ClientMessage` chunks.
+/// Returns an empty list if `startup_id` is empty or contains only control bytes.
+pub fn format_startup_notify_remove_chunks(startup_id: &str) -> Vec<[u8; 20]> {
+    let clean: String = startup_id.chars().filter(|c| !c.is_control()).collect();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let escaped = clean.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut bytes = format!("remove: ID=\"{escaped}\"").into_bytes();
+    bytes.push(0);
+    bytes
+        .chunks(20)
+        .map(|chunk| {
+            let mut buf = [0u8; 20];
+            buf[..chunk.len()].copy_from_slice(chunk);
+            buf
+        })
+        .collect()
+}
+
 /// Checks whether `keycode` is currently marked pressed in an X11
 /// `QueryKeymap` 32-byte bitset.
 pub fn x11_keymap_contains(keys: &[u8; 32], keycode: u8) -> bool {
@@ -606,6 +627,31 @@ eDP-1 connected 1920x1080+1920+0 (normal) 309mm x 174mm";
         assert_eq!(find_keycode_in_keysyms(8, 2, &keysyms, 0x56), Some(9));
         assert_eq!(find_keycode_in_keysyms(8, 2, &keysyms, 0xffff), None);
         assert_eq!(find_keycode_in_keysyms(8, 0, &keysyms, 0x76), None);
+    }
+
+    #[test]
+    fn formats_startup_notify_remove_chunks_in_20_byte_frames() {
+        assert!(format_startup_notify_remove_chunks("").is_empty());
+        assert!(format_startup_notify_remove_chunks("\n\r").is_empty());
+
+        let chunks = format_startup_notify_remove_chunks("gnome-shell/endu/1234-0-host_TIME99");
+        assert!(chunks.len() >= 2);
+        let flattened: Vec<u8> = chunks.into_iter().flatten().collect();
+        let nul = flattened.iter().position(|&b| b == 0).unwrap();
+        assert_eq!(
+            &flattened[..nul],
+            b"remove: ID=\"gnome-shell/endu/1234-0-host_TIME99\""
+        );
+        // Trailing padding bytes after the NUL terminator must all be zero.
+        assert!(flattened[nul..].iter().all(|&b| b == 0));
+
+        // Embedded quotes and backslashes are escaped per freedesktop spec.
+        let escaped: Vec<u8> = format_startup_notify_remove_chunks(r#"a"b\c"#)
+            .into_iter()
+            .flatten()
+            .collect();
+        let nul = escaped.iter().position(|&b| b == 0).unwrap();
+        assert_eq!(&escaped[..nul], br#"remove: ID="a\"b\\c""#);
     }
 
     #[test]

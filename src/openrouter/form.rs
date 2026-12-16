@@ -15,6 +15,7 @@ pub struct AdvancedForm {
     pub total_timeout_seconds: String,
     pub chunk_seconds: String,
     pub rate_limit_retry_max_wait_ms: String,
+    pub fallback_retries: String,
     /// Empty means "provider default".
     pub temperature: String,
 }
@@ -30,6 +31,7 @@ impl AdvancedForm {
                 .transcription
                 .rate_limit_retry_max_wait_ms
                 .to_string(),
+            fallback_retries: config.transcription.fallback_retries.to_string(),
             temperature: config
                 .transcription
                 .temperature
@@ -54,6 +56,7 @@ impl AdvancedForm {
             total_timeout_seconds,
             chunk_seconds,
             rate_limit_retry_max_wait_ms,
+            fallback_retries,
             temperature,
         );
         latest.apply(base)
@@ -78,6 +81,8 @@ impl AdvancedForm {
             0,
             60_000,
         )?;
+        config.transcription.fallback_retries =
+            number(&self.fallback_retries, t("Fallback retries"), 0, 10)?;
         let temperature = self.temperature.trim();
         config.transcription.temperature = if temperature.is_empty() {
             None
