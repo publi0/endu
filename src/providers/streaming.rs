@@ -2234,7 +2234,13 @@ impl Connection {
         let result = (|| {
             for _ in 0..64 {
                 control.check(deadline)?;
+                if self.completed.is_some() {
+                    break;
+                }
                 if !self.read_one_frame()? {
+                    break;
+                }
+                if self.completed.is_some() {
                     break;
                 }
             }
@@ -2279,17 +2285,16 @@ impl Connection {
                     self.protocol
                         .meta_closed(frame.map(|frame| frame.code.into()))
                 } else {
-                    if frame.is_some_and(|frame| {
-                        frame.code != tungstenite::protocol::frame::coding::CloseCode::Normal
-                    }) {
-                        return Err(failure(
-                            "Streaming provider closed the connection with an error.",
-                        ));
-                    }
-                    self.protocol.closed()
+                    let normal = frame.is_none_or(|frame| {
+                        frame.code == tungstenite::protocol::frame::coding::CloseCode::Normal
+                    });
+                    connection_closed_result(&self.protocol, normal, self.completed.is_some())
                 },
             ),
-            Err(tungstenite::Error::ConnectionClosed) => (true, self.protocol.closed()),
+            Err(tungstenite::Error::ConnectionClosed) => (
+                true,
+                connection_closed_result(&self.protocol, true, self.completed.is_some()),
+            ),
             Err(tungstenite::Error::Io(error))
                 if matches!(
                     error.kind(),
@@ -2367,6 +2372,26 @@ impl Connection {
             latency_ms: started.elapsed().as_millis() as u64,
         }
     }
+}
+
+/// A normal Close (or closed socket) after a terminal result must not discard
+/// the result; Deepgram sends Metadata and Close(1000) back-to-back, and they
+/// can arrive in the same buffered read cycle. Without a completed result, a
+/// close still means the provider never gave its terminal acknowledgement.
+fn connection_closed_result(
+    protocol: &Protocol,
+    normal: bool,
+    completed: bool,
+) -> Result<Option<String>> {
+    if completed {
+        return Ok(None);
+    }
+    if !normal {
+        return Err(failure(
+            "Streaming provider closed the connection with an error.",
+        ));
+    }
+    protocol.closed()
 }
 
 /// Interleaves IPv6 and IPv4 addresses, always preferring IPv6 first, before
@@ -3570,6 +3595,23 @@ mod tests {
         assert_eq!(
             protocol.event(&json!({"type":"Metadata"})).unwrap(),
             Some("Hello world".into())
+        );
+    }
+
+    #[test]
+    fn completed_result_survives_trailing_close_and_closed_socket() {
+        let protocol = Protocol::new(Provider::Deepgram);
+        assert!(connection_closed_result(&protocol, true, false).is_err());
+        assert!(connection_closed_result(&protocol, false, false).is_err());
+        assert_eq!(
+            connection_closed_result(&protocol, true, true).unwrap(),
+            None,
+            "Close(1000) after Metadata cannot discard the completed result"
+        );
+        assert_eq!(
+            connection_closed_result(&protocol, false, true).unwrap(),
+            None,
+            "the terminal result already arrived before the transport closed"
         );
     }
 
