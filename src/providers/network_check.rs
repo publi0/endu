@@ -1,15 +1,18 @@
 //! On-demand endpoint compatibility checks and their local cache.
 //!
-//! Checks use only the bundled synthetic clip, never a user recording, and
-//! store safe outcome categories (never keys, bodies or URLs). Results are
-//! private to this machine and are not part of preferences export/import.
+//! Checks use only the bundled synthetic clip (with neutral model options, no
+//! user prompt or vocabulary), never a user recording, and store safe outcome
+//! categories (never keys, bodies or URLs). Results are private to this
+//! machine, expire after a bounded time, are tied to the endpoint
+//! configuration, and are not part of preferences export/import.
 
 use crate::i18n::t;
 use crate::openrouter::Config;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +21,11 @@ use super::{ModelRef, Provider, options};
 pub const CHECKS_FILE: &str = "provider_network.json";
 const VERSION: u32 = 1;
 const MAX_FILE_BYTES: u64 = 128 * 1024;
+const MAX_CHECKS: usize = 64;
+/// Older checks no longer steer routing or display as current.
+const CHECK_TTL_MS: u64 = 12 * 60 * 60 * 1_000;
+/// Bound one on-demand run across all configured providers.
+const TOTAL_CHECK_BUDGET: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,8 +75,6 @@ pub(crate) fn outcome_from_http_status(status: u16) -> CheckOutcome {
         200..=299 => CheckOutcome::Ok,
         401 => CheckOutcome::Auth,
         403 | 407 | 300..=399 => CheckOutcome::Blocked,
-        408 | 429 | 500..=599 => CheckOutcome::Unavailable,
-        400..=499 => CheckOutcome::Unavailable,
         _ => CheckOutcome::Unavailable,
     }
 }
@@ -80,6 +86,16 @@ pub(crate) fn outcome_from_live_status(status: u16) -> CheckOutcome {
         CheckOutcome::Blocked
     } else {
         outcome_from_http_status(status)
+    }
+}
+
+pub(crate) fn live_outcome(kind: crate::openrouter::stats::ErrorKind) -> CheckOutcome {
+    use crate::openrouter::stats::ErrorKind;
+    match kind {
+        ErrorKind::Auth => CheckOutcome::Auth,
+        ErrorKind::Timeout | ErrorKind::Network => CheckOutcome::Network,
+        ErrorKind::RateLimited | ErrorKind::Server => CheckOutcome::Unavailable,
+        ErrorKind::Rejected | ErrorKind::InvalidResponse => CheckOutcome::Unavailable,
     }
 }
 
@@ -95,84 +111,121 @@ pub struct EndpointCheck {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct NetworkChecks {
     pub version: u32,
+    #[serde(default)]
+    pub context: String,
+    #[serde(default)]
     pub checks: Vec<EndpointCheck>,
 }
 
 impl Default for NetworkChecks {
     fn default() -> Self {
-        Self {
-            version: VERSION,
-            checks: Vec::new(),
-        }
+        Self::with_context(String::new())
     }
 }
 
 impl NetworkChecks {
+    fn with_context(context: String) -> Self {
+        Self {
+            version: VERSION,
+            context,
+            checks: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.checks.is_empty()
+    }
+
     pub fn get(&self, provider: Provider, transport: Transport) -> Option<&EndpointCheck> {
-        self.checks
-            .iter()
-            .find(|check| check.provider == provider && check.transport == transport)
+        self.checks.iter().find(|check| {
+            check.provider == provider
+                && check.transport == transport
+                && is_fresh(check.checked_at_ms)
+        })
     }
 
     pub fn outcome(&self, provider: Provider, transport: Transport) -> Option<CheckOutcome> {
         self.get(provider, transport).map(|check| check.outcome)
     }
 
-    /// A failed check blocks the transport; an unknown/never-checked transport
-    /// stays allowed so a stale or absent check never disables a working path.
+    /// Only a network/proxy block steers transport selection. Auth errors,
+    /// transient outages and unknown/expired checks stay visible in Providers
+    /// but never disable the normal path indefinitely.
     pub fn blocked(&self, provider: Provider, transport: Transport) -> bool {
+        self.outcome(provider, transport) == Some(CheckOutcome::Blocked)
+    }
+
+    /// Any stored non-OK result (for failure badges/notices), including
+    /// blocked, auth, unavailable and network errors.
+    pub fn failed(&self, provider: Provider, transport: Transport) -> bool {
         self.outcome(provider, transport)
             .is_some_and(|outcome| !outcome.usable())
     }
 
-    #[cfg(test)]
-    pub fn allows(&self, provider: Provider, transport: Transport) -> bool {
-        !self.blocked(provider, transport)
-    }
-
     pub fn insert(&mut self, check: EndpointCheck) {
+        if let Some(existing) = self.checks.iter().find(|existing| {
+            existing.provider == check.provider && existing.transport == check.transport
+        }) && existing.checked_at_ms > check.checked_at_ms
+        {
+            return;
+        }
         self.checks.retain(|existing| {
             !(existing.provider == check.provider && existing.transport == check.transport)
         });
         self.checks.push(check);
-        self.checks.sort_by_key(|check| {
-            (
-                check.provider,
-                check.transport,
-                check.model.clone(),
-                check.checked_at_ms,
-            )
+        self.checks.sort_by(|left, right| {
+            (left.provider, left.transport, left.checked_at_ms).cmp(&(
+                right.provider,
+                right.transport,
+                right.checked_at_ms,
+            ))
         });
         self.version = VERSION;
     }
 
+    pub fn remove_provider(&mut self, provider: Provider) {
+        self.checks.retain(|check| check.provider != provider);
+    }
+
     pub fn load_at(path: &Path) -> Self {
-        match std::fs::metadata(path) {
-            Ok(metadata) if metadata.len() <= MAX_FILE_BYTES => {}
-            Ok(_) => {
-                tracing::warn!(path = %path.display(), "network checks file is too large; ignoring it");
-                return Self::default();
-            }
-            Err(_) => return Self::default(),
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return Self::default();
+        };
+        let Ok(metadata) = file.metadata() else {
+            return Self::default();
+        };
+        if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+            tracing::warn!(path = %path.display(), "network checks file is not a bounded regular file; ignoring it");
+            return Self::default();
         }
-        match std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .filter(|checks| checks.version == VERSION && checks.checks.len() <= 64)
+        let mut bytes = Vec::new();
+        if file
+            .by_ref()
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > MAX_FILE_BYTES
         {
-            Some(mut checks) => {
-                // Normalize duplicates and ordering from disk without failing.
-                let mut normalized = Self::default();
-                for check in checks.checks.drain(..) {
-                    normalized.insert(check);
-                }
-                normalized
-            }
-            None => Self::default(),
+            return Self::default();
         }
+        let Ok(mut checks) = serde_json::from_slice::<Self>(&bytes) else {
+            return Self::default();
+        };
+        if checks.version != VERSION
+            || checks.checks.len() > MAX_CHECKS
+            || !checks.checks.iter().all(valid_check)
+        {
+            return Self::default();
+        }
+        let mut normalized = Self::with_context(checks.context);
+        for check in checks.checks.drain(..) {
+            normalized.insert(check);
+        }
+        normalized
     }
 
     pub fn save_at(&self, path: &Path) -> std::io::Result<()> {
@@ -185,22 +238,33 @@ impl NetworkChecks {
         checks_path().map_or_else(|_| Self::default(), |path| Self::load_at(&path))
     }
 
+    pub fn load_for_config(config: &Config) -> Self {
+        let context = context_fingerprint(config);
+        let checks = Self::load_from_disk();
+        if checks.context == context {
+            checks
+        } else {
+            Self::with_context(context)
+        }
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         let path = checks_path().map_err(|error| std::io::Error::other(format!("{error:#}")))?;
         self.save_at(&path)?;
         apply_runtime(self);
+        INITIALIZED.store(true, Ordering::Release);
         Ok(())
     }
 
-    /// Deterministic offline fixture for preview screenshots/tests. Every
-    /// supported transport passes, so preview layouts stay stable.
+    /// Offline fixture for preview screenshots/tests.
     pub fn preview_fixture() -> Self {
-        let mut checks = Self::default();
+        let mut checks = Self::with_context(context_fingerprint(&Config::default()));
+        let stamp = now_ms();
         for provider in Provider::ALL {
             for transport in supported_transports(provider) {
-                let ms = match (provider, transport) {
-                    (_, Transport::Batch) => 180,
-                    (_, Transport::Streaming) => 120,
+                let ms = match transport {
+                    Transport::Batch => 180,
+                    Transport::Streaming => 120,
                 };
                 checks.insert(EndpointCheck {
                     provider,
@@ -209,12 +273,55 @@ impl NetworkChecks {
                         .unwrap_or_default(),
                     outcome: CheckOutcome::Ok,
                     latency_ms: ms,
-                    checked_at_ms: 0,
+                    checked_at_ms: stamp,
                 });
             }
         }
         checks
     }
+}
+
+fn valid_check(check: &EndpointCheck) -> bool {
+    check.model.len() <= 200
+        && !check.model.chars().any(char::is_control)
+        && check.latency_ms <= 10 * 60 * 1_000
+}
+
+fn is_fresh(checked_at_ms: u64) -> bool {
+    now_ms().saturating_sub(checked_at_ms) <= CHECK_TTL_MS
+}
+
+/// Fingerprint of the endpoint configuration only (never credentials), so a
+/// check made against an old endpoint never steers a newly configured one.
+fn context_fingerprint(config: &Config) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in [
+        config.base_url.as_str(),
+        config.microsoft.endpoint.as_str(),
+        config.microsoft.streaming_endpoint.as_str(),
+        config.microsoft.deployment.as_str(),
+    ] {
+        for byte in part.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Neutral model options for a probe: never send the user's saved context or
+/// sampling options, while keeping the configured language for validation.
+pub(crate) fn probe_config(config: &Config, model_id: &str) -> Config {
+    let mut probe = config.clone();
+    let key = ModelRef::parse(model_id).key();
+    let mut neutral = options(config, model_id);
+    neutral.prompt.clear();
+    neutral.temperature = None;
+    probe.transcription.model_options.insert(key, neutral);
+    probe.transcription.temperature = None;
+    probe
 }
 
 fn checks_path() -> color_eyre::Result<PathBuf> {
@@ -226,7 +333,7 @@ pub fn supported_transports(provider: Provider) -> Vec<Transport> {
     let mut transports = BTreeSet::new();
     for model in super::native_models()
         .iter()
-        .filter(|m| m.provider == provider)
+        .filter(|model| model.provider == provider)
     {
         if model.capabilities.batch {
             transports.insert(Transport::Batch);
@@ -275,12 +382,24 @@ pub fn representative_model(
     }
     super::native_models()
         .iter()
+        .filter(|model| model.provider == provider)
         .find(|model| {
-            model.provider == provider
-                && match transport {
-                    Transport::Batch => model.capabilities.batch,
-                    Transport::Streaming => model.capabilities.streaming,
+            let key = ModelRef {
+                provider,
+                model: model.id,
+            }
+            .key();
+            match transport {
+                Transport::Batch => model.capabilities.batch,
+                Transport::Streaming => {
+                    model.capabilities.streaming
+                        && ModelRef {
+                            provider,
+                            model: model.id,
+                        }
+                        .can_stream_language(&options(config, &key).language)
                 }
+            }
         })
         .map(|model| {
             ModelRef {
@@ -289,6 +408,22 @@ pub fn representative_model(
             }
             .key()
         })
+}
+
+/// Ordered list of providers/transports to probe for one run.
+fn provider_targets(config: &Config, providers: &[Provider]) -> Vec<(Provider, Transport, String)> {
+    let mut targets = Vec::new();
+    for provider in Provider::ALL {
+        if !providers.contains(&provider) {
+            continue;
+        }
+        for transport in supported_transports(provider) {
+            if let Some(model) = representative_model(config, provider, transport) {
+                targets.push((provider, transport, model));
+            }
+        }
+    }
+    targets
 }
 
 fn fixture_samples() -> Option<Vec<f32>> {
@@ -326,77 +461,63 @@ pub fn check_providers(config: &Config, providers: &[Provider]) -> Result<Networ
         fixture_samples().ok_or_else(|| t("Could not load the bundled audio clip.").to_string())?;
     let timeout = config
         .attempt_timeout()
-        .clamp(Duration::from_secs(3), Duration::from_secs(20));
-    let mut checks = NetworkChecks::load_from_disk();
-    for provider in Provider::ALL {
-        if !providers.contains(&provider) {
-            continue;
+        .clamp(Duration::from_secs(3), Duration::from_secs(12));
+    let mut checks = NetworkChecks::with_context(context_fingerprint(config));
+    let started_all = Instant::now();
+    for (provider, transport, model) in provider_targets(config, providers) {
+        if started_all.elapsed() >= TOTAL_CHECK_BUDGET {
+            break;
         }
-        for transport in supported_transports(provider) {
-            let Some(model) = representative_model(config, provider, transport) else {
-                continue;
-            };
-            let started = Instant::now();
-            let outcome = if provider == Provider::Microsoft
-                && super::microsoft_endpoint(config, transport == Transport::Streaming).is_err()
-            {
-                CheckOutcome::Unavailable
-            } else {
-                match transport {
-                    Transport::Batch => {
-                        match super::batch::probe_recorded(config, &model, &samples, timeout) {
-                            Ok(()) => CheckOutcome::Ok,
-                            Err(outcome) => outcome,
-                        }
+        let probe = probe_config(config, &model);
+        let started = Instant::now();
+        let outcome = if provider == Provider::Microsoft
+            && super::microsoft_endpoint(config, transport == Transport::Streaming).is_err()
+        {
+            CheckOutcome::Unavailable
+        } else {
+            match transport {
+                Transport::Batch => {
+                    match super::batch::probe_recorded(&probe, &model, &samples, timeout) {
+                        Ok(()) => CheckOutcome::Ok,
+                        Err(outcome) => outcome,
                     }
-                    Transport::Streaming => {
-                        match super::streaming::transcribe_completed(
-                            config,
-                            &model,
-                            &samples,
-                            &crate::vocabulary::Snapshot::default(),
-                            timeout,
-                            None,
-                        ) {
-                            Ok(result) if !result.text.trim().is_empty() => CheckOutcome::Ok,
-                            Ok(_) => CheckOutcome::Unavailable,
-                            Err(error) => {
-                                let live = error.downcast_ref::<super::streaming::LiveError>();
-                                match live.and_then(|error| error.status) {
-                                    Some(status) => outcome_from_live_status(status),
-                                    None => live.map_or(CheckOutcome::Network, |error| {
-                                        live_outcome(error.error_kind)
-                                    }),
-                                }
+                }
+                Transport::Streaming => {
+                    match super::streaming::probe_completed(
+                        &probe,
+                        &model,
+                        &samples,
+                        &crate::vocabulary::Snapshot::default(),
+                        timeout,
+                    ) {
+                        Ok(result) if !result.text.trim().is_empty() => CheckOutcome::Ok,
+                        Ok(_) => CheckOutcome::Unavailable,
+                        Err(error) => {
+                            let live = error.downcast_ref::<super::streaming::LiveError>();
+                            match live.and_then(|error| error.status) {
+                                Some(status) => outcome_from_live_status(status),
+                                None => live.map_or(CheckOutcome::Network, |error| {
+                                    live_outcome(error.error_kind)
+                                }),
                             }
                         }
                     }
                 }
-            };
-            checks.insert(EndpointCheck {
-                provider,
-                transport,
-                model,
-                outcome,
-                latency_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-                checked_at_ms: now_ms(),
-            });
-        }
+            }
+        };
+        checks.insert(EndpointCheck {
+            provider,
+            transport,
+            model,
+            outcome,
+            latency_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            checked_at_ms: now_ms(),
+        });
     }
     checks
         .save()
         .map_err(|error| format!("{}: {error}", t("Could not save network check results.")))?;
     Ok(checks)
-}
-
-fn live_outcome(kind: crate::openrouter::stats::ErrorKind) -> CheckOutcome {
-    use crate::openrouter::stats::ErrorKind;
-    match kind {
-        ErrorKind::Auth => CheckOutcome::Auth,
-        ErrorKind::Timeout | ErrorKind::Network => CheckOutcome::Network,
-        ErrorKind::RateLimited | ErrorKind::Server => CheckOutcome::Unavailable,
-        ErrorKind::Rejected | ErrorKind::InvalidResponse => CheckOutcome::Blocked,
-    }
 }
 
 /// Whether a recorded clip should go over the model's WebSocket instead of
@@ -411,13 +532,38 @@ pub fn use_streaming_for_recorded(config: &Config, id: &str, checks: &NetworkChe
     caps.batch
         && caps.streaming
         && options.streaming
+        && model.can_stream_language(&options.language)
         && checks.blocked(model.provider, Transport::Batch)
-        && !checks.blocked(model.provider, Transport::Streaming)
+        && !checks.failed(model.provider, Transport::Streaming)
 }
 
-/// Whether a live primary that failed should be retried via its available
-/// streaming transport instead of being skipped for a batch fallback.
+/// Whether a model whose live transport failed should be retried via its
+/// available streaming transport instead of being skipped for a fallback.
+/// Requires an explicit fresh check result; unknown checks keep normal behavior.
 pub fn corporate_streaming_retry(config: &Config, id: &str, checks: &NetworkChecks) -> bool {
+    if !config.transcription.corporate_network_retry {
+        return false;
+    }
+    let model = ModelRef::parse(id);
+    let caps = model.capabilities();
+    let options = options(config, id);
+    if !caps.streaming
+        || !options.streaming
+        || !model.can_stream_language(&options.language)
+        || checks.failed(model.provider, Transport::Streaming)
+    {
+        return false;
+    }
+    if caps.batch {
+        checks.blocked(model.provider, Transport::Batch)
+    } else {
+        checks.outcome(model.provider, Transport::Streaming) == Some(CheckOutcome::Ok)
+    }
+}
+
+/// Whether live capture should not be opened because streaming is blocked in
+/// the last check. Recorded audio or a fallback remains available.
+pub fn skip_live(config: &Config, id: &str, checks: &NetworkChecks) -> bool {
     if !config.transcription.corporate_network_retry {
         return false;
     }
@@ -426,35 +572,50 @@ pub fn corporate_streaming_retry(config: &Config, id: &str, checks: &NetworkChec
     let options = options(config, id);
     caps.streaming
         && options.streaming
-        && (!caps.batch || checks.blocked(model.provider, Transport::Batch))
-        && !checks.blocked(model.provider, Transport::Streaming)
-}
-
-/// Whether live capture should not be opened because streaming is blocked
-/// while batch is available for this model.
-pub fn skip_live(config: &Config, id: &str, checks: &NetworkChecks) -> bool {
-    if !config.transcription.corporate_network_retry {
-        return false;
-    }
-    let model = ModelRef::parse(id);
-    let caps = model.capabilities();
-    caps.batch
-        && caps.streaming
+        && model.can_stream_language(&options.language)
         && checks.blocked(model.provider, Transport::Streaming)
-        && !checks.blocked(model.provider, Transport::Batch)
 }
 
 static RUNTIME: LazyLock<RwLock<NetworkChecks>> =
     LazyLock::new(|| RwLock::new(NetworkChecks::default()));
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 pub fn apply_runtime(checks: &NetworkChecks) {
     *RUNTIME.write().unwrap_or_else(|error| error.into_inner()) = checks.clone();
 }
 
+/// Load checks from disk once, then only clear the runtime snapshot when the
+/// endpoint configuration changes. Avoids file I/O on every config read.
+#[cfg_attr(test, allow(dead_code))]
+pub fn sync_runtime_for_config(config: &Config) {
+    let context = context_fingerprint(config);
+    if !INITIALIZED.load(Ordering::Acquire) {
+        let checks = NetworkChecks::load_for_config(config);
+        apply_runtime(&checks);
+        INITIALIZED.store(true, Ordering::Release);
+        return;
+    }
+    let stale = {
+        let current = RUNTIME.read().unwrap_or_else(|error| error.into_inner());
+        current.context != context
+    };
+    if stale {
+        apply_runtime(&NetworkChecks::with_context(context));
+    }
+}
+
+/// Initialize the runtime snapshot from disk for an explicit config load.
+pub fn initialize_runtime_for_config(config: &Config) -> NetworkChecks {
+    let checks = NetworkChecks::load_for_config(config);
+    apply_runtime(&checks);
+    INITIALIZED.store(true, Ordering::Release);
+    checks
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_CHECKS: std::cell::RefCell<NetworkChecks> =
-        const { std::cell::RefCell::new(NetworkChecks { version: VERSION, checks: Vec::new() }) };
+        const { std::cell::RefCell::new(NetworkChecks { version: VERSION, context: String::new(), checks: Vec::new() }) };
 }
 
 pub fn active() -> NetworkChecks {
@@ -488,6 +649,17 @@ pub fn with_test_checks<T>(checks: NetworkChecks, run: impl FnOnce() -> T) -> T 
 mod tests {
     use super::*;
 
+    fn check(provider: Provider, transport: Transport, outcome: CheckOutcome) -> EndpointCheck {
+        EndpointCheck {
+            provider,
+            transport,
+            model: "fixture".into(),
+            outcome,
+            latency_ms: 12,
+            checked_at_ms: now_ms(),
+        }
+    }
+
     #[test]
     fn bundled_probe_clip_is_a_usable_16khz_mono_sample() {
         let samples = fixture_samples().expect("bundled probe clip");
@@ -502,7 +674,7 @@ mod tests {
         for status in [302, 403, 407] {
             assert_eq!(outcome_from_http_status(status), CheckOutcome::Blocked);
         }
-        for status in [400, 404, 422, 429, 500, 503] {
+        for status in [400, 404, 408, 422, 429, 500, 503] {
             assert_eq!(outcome_from_http_status(status), CheckOutcome::Unavailable);
         }
         assert_eq!(outcome_from_live_status(200), CheckOutcome::Blocked);
@@ -510,6 +682,20 @@ mod tests {
         assert_eq!(outcome_from_live_status(403), CheckOutcome::Blocked);
         assert_eq!(outcome_from_live_status(401), CheckOutcome::Auth);
         assert_eq!(outcome_from_live_status(503), CheckOutcome::Unavailable);
+        use crate::openrouter::stats::ErrorKind;
+        assert_eq!(live_outcome(ErrorKind::Auth), CheckOutcome::Auth);
+        assert_eq!(live_outcome(ErrorKind::Timeout), CheckOutcome::Network);
+        assert_eq!(live_outcome(ErrorKind::Network), CheckOutcome::Network);
+        assert_eq!(
+            live_outcome(ErrorKind::RateLimited),
+            CheckOutcome::Unavailable
+        );
+        assert_eq!(live_outcome(ErrorKind::Server), CheckOutcome::Unavailable);
+        assert_eq!(live_outcome(ErrorKind::Rejected), CheckOutcome::Unavailable);
+        assert_eq!(
+            live_outcome(ErrorKind::InvalidResponse),
+            CheckOutcome::Unavailable
+        );
     }
 
     #[test]
@@ -522,14 +708,11 @@ mod tests {
             Some("deepgram::nova-3")
         );
         let mut checks = NetworkChecks::default();
-        checks.insert(EndpointCheck {
-            provider: Provider::Deepgram,
-            transport: Transport::Streaming,
-            model: "deepgram::nova-3".into(),
-            outcome: CheckOutcome::Blocked,
-            latency_ms: 9,
-            checked_at_ms: 1,
-        });
+        checks.insert(check(
+            Provider::Deepgram,
+            Transport::Streaming,
+            CheckOutcome::Blocked,
+        ));
         with_test_checks(checks, || {
             assert_eq!(crate::providers::streaming::live_primary(&config), None);
             config.transcription.corporate_network_retry = false;
@@ -543,19 +726,21 @@ mod tests {
     #[test]
     fn checks_round_trip_privately_and_deduplicate_by_provider_and_transport() {
         let folder = std::env::temp_dir().join(format!(
-            "endu-network-checks-{}-{}",
+            "endu-network-checks-{}-{}-{}",
             std::process::id(),
-            now_ms()
+            now_ms(),
+            std::thread::current().name().unwrap_or("test")
         ));
+        std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join(CHECKS_FILE);
-        let mut checks = NetworkChecks::default();
+        let mut checks = NetworkChecks::with_context("fixture-context".into());
         checks.insert(EndpointCheck {
             provider: Provider::OpenAi,
             transport: Transport::Batch,
             model: "openai::gpt-transcribe".into(),
             outcome: CheckOutcome::Blocked,
             latency_ms: 42,
-            checked_at_ms: 1,
+            checked_at_ms: now_ms() - 1_000,
         });
         checks.insert(EndpointCheck {
             provider: Provider::OpenAi,
@@ -563,7 +748,7 @@ mod tests {
             model: "openai::gpt-live-transcribe".into(),
             outcome: CheckOutcome::Ok,
             latency_ms: 17,
-            checked_at_ms: 2,
+            checked_at_ms: now_ms(),
         });
         checks.save_at(&path).unwrap();
         let loaded = NetworkChecks::load_at(&path);
@@ -574,20 +759,92 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        // A newer check replaces the old row rather than appending.
-        checks.insert(EndpointCheck {
+        // A newer check replaces the old row; an older duplicate is ignored.
+        let newer = EndpointCheck {
             provider: Provider::OpenAi,
             transport: Transport::Batch,
             model: "openai::gpt-transcribe".into(),
             outcome: CheckOutcome::Ok,
             latency_ms: 9,
-            checked_at_ms: 3,
-        });
+            checked_at_ms: now_ms() + 5,
+        };
+        checks.insert(newer.clone());
         assert_eq!(checks.checks.len(), 2);
-        assert!(checks.allows(Provider::OpenAi, Transport::Batch));
-        assert!(checks.allows(Provider::Microsoft, Transport::Batch));
-        assert!(!checks.blocked(Provider::OpenAi, Transport::Streaming));
+        assert!(!checks.blocked(Provider::OpenAi, Transport::Batch));
+        assert!(!checks.failed(Provider::OpenAi, Transport::Streaming));
+        checks.insert(EndpointCheck {
+            checked_at_ms: now_ms() - 10,
+            outcome: CheckOutcome::Blocked,
+            ..newer
+        });
+        assert_eq!(
+            checks.outcome(Provider::OpenAi, Transport::Batch),
+            Some(CheckOutcome::Ok),
+            "an older duplicate cannot overwrite a newer result"
+        );
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn corrupt_unknown_and_expired_check_files_never_steer_routing() {
+        let folder = std::env::temp_dir().join(format!(
+            "endu-network-corrupt-{}-{}-{}",
+            std::process::id(),
+            now_ms(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(CHECKS_FILE);
+        std::fs::write(&path, b"{ not json").unwrap();
+        assert!(NetworkChecks::load_at(&path).is_empty());
+        std::fs::write(&path, br#"{"version":99,"context":"x","checks":[]}"#).unwrap();
+        assert!(NetworkChecks::load_at(&path).is_empty());
+        std::fs::write(
+            &path,
+            br#"{"version":1,"context":"x","checks":[{"provider":"openai","transport":"batch","model":"x","outcome":"ok","latency_ms":1,"checked_at_ms":1,"extra":true}]}"#,
+        )
+        .unwrap();
+        assert!(NetworkChecks::load_at(&path).is_empty());
+        let mut old = NetworkChecks::with_context("fixture".into());
+        old.insert(EndpointCheck {
+            provider: Provider::OpenAi,
+            transport: Transport::Batch,
+            model: "x".into(),
+            outcome: CheckOutcome::Blocked,
+            latency_ms: 1,
+            checked_at_ms: now_ms().saturating_sub(CHECK_TTL_MS + 1_000),
+        });
+        old.save_at(&path).unwrap();
+        let loaded = NetworkChecks::load_at(&path);
+        assert!(!loaded.blocked(Provider::OpenAi, Transport::Batch));
+        assert!(!loaded.failed(Provider::OpenAi, Transport::Batch));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn config_context_change_discards_old_checks_and_probe_strips_user_options() {
+        let mut config = Config::default();
+        config.transcription.models = vec!["openai::gpt-transcribe".into()];
+        config.transcription.model_options.insert(
+            "openai::gpt-transcribe".into(),
+            super::super::ModelOptions {
+                language: "pt".into(),
+                prompt: "PRIVATE_USER_CONTEXT".into(),
+                temperature: Some(0.7),
+                ..Default::default()
+            },
+        );
+        let probe = probe_config(&config, "openai::gpt-transcribe");
+        let options = options(&probe, "openai::gpt-transcribe");
+        assert!(options.prompt.is_empty());
+        assert_eq!(options.temperature, None);
+        assert_eq!(options.language, "pt");
+        assert_eq!(context_fingerprint(&config), context_fingerprint(&probe));
+        config.microsoft.endpoint = "https://other.cognitiveservices.azure.com".into();
+        assert_ne!(
+            context_fingerprint(&Config::default()),
+            context_fingerprint(&config)
+        );
     }
 
     #[test]
@@ -602,7 +859,6 @@ mod tests {
             representative_model(&config, Provider::Deepgram, Transport::Batch).as_deref(),
             Some("deepgram::nova-2")
         );
-        // Nova-2 with Auto cannot stream; use another native streaming model.
         assert_eq!(
             representative_model(&config, Provider::Deepgram, Transport::Streaming).as_deref(),
             Some("deepgram::nova-3")
@@ -620,63 +876,100 @@ mod tests {
             supported_transports(Provider::Microsoft)
                 == vec![Transport::Batch, Transport::Streaming]
         );
+        let targets = provider_targets(&config, &[Provider::Microsoft, Provider::OpenRouter]);
+        assert_eq!(
+            targets
+                .iter()
+                .map(|(provider, transport, _)| (*provider, *transport))
+                .collect::<Vec<_>>(),
+            vec![
+                (Provider::OpenRouter, Transport::Batch),
+                (Provider::Microsoft, Transport::Batch),
+                (Provider::Microsoft, Transport::Streaming),
+            ]
+        );
     }
 
     #[test]
-    fn corporate_transport_choices_respect_the_toggle_and_unknown_checks() {
+    fn corporate_transport_choices_respect_toggle_checks_and_language() {
         let mut config = Config::default();
         let id = "deepgram::nova-3";
         let mut checks = NetworkChecks::default();
-        checks.insert(EndpointCheck {
-            provider: Provider::Deepgram,
-            transport: Transport::Batch,
-            model: id.into(),
-            outcome: CheckOutcome::Blocked,
-            latency_ms: 10,
-            checked_at_ms: 1,
-        });
-        checks.insert(EndpointCheck {
-            provider: Provider::Deepgram,
-            transport: Transport::Streaming,
-            model: id.into(),
-            outcome: CheckOutcome::Ok,
-            latency_ms: 10,
-            checked_at_ms: 1,
-        });
+        checks.insert(check(
+            Provider::Deepgram,
+            Transport::Batch,
+            CheckOutcome::Blocked,
+        ));
+        checks.insert(check(
+            Provider::Deepgram,
+            Transport::Streaming,
+            CheckOutcome::Ok,
+        ));
         assert!(!use_streaming_for_recorded(&config, id, &checks));
         assert!(!corporate_streaming_retry(&config, id, &checks));
         config.transcription.corporate_network_retry = true;
         assert!(use_streaming_for_recorded(&config, id, &checks));
         assert!(corporate_streaming_retry(&config, id, &checks));
         assert!(!skip_live(&config, id, &checks));
+        // Nova-2 with Auto has no valid streaming language and stays on its path.
+        assert!(!use_streaming_for_recorded(
+            &config,
+            "deepgram::nova-2",
+            &checks
+        ));
         // Unknown results keep the normal path.
         assert!(!use_streaming_for_recorded(
             &config,
             "openai::gpt-transcribe",
             &NetworkChecks::default()
         ));
-        // Streaming blocked + batch available skips live and uses batch.
-        let mut checks = NetworkChecks::default();
-        checks.insert(EndpointCheck {
-            provider: Provider::Deepgram,
-            transport: Transport::Streaming,
-            model: id.into(),
-            outcome: CheckOutcome::Blocked,
-            latency_ms: 10,
-            checked_at_ms: 1,
-        });
-        assert!(skip_live(&config, id, &checks));
-        // Streaming-only models retry streaming even without a stored check.
-        config.transcription.models = vec!["elevenlabs::scribe_v2_realtime".into()];
-        assert!(!use_streaming_for_recorded(
+        assert!(!corporate_streaming_retry(
             &config,
             "elevenlabs::scribe_v2_realtime",
             &NetworkChecks::default()
         ));
+        // Auth/transient outcomes are visible failures but do not steer routing.
+        let mut non_block = NetworkChecks::default();
+        non_block.insert(check(
+            Provider::Deepgram,
+            Transport::Batch,
+            CheckOutcome::Unavailable,
+        ));
+        assert!(non_block.failed(Provider::Deepgram, Transport::Batch));
+        assert!(!non_block.blocked(Provider::Deepgram, Transport::Batch));
+        assert!(!use_streaming_for_recorded(&config, id, &non_block));
+        // Streaming blocked + batch available skips live; both blocked also skips live.
+        let mut checks = NetworkChecks::default();
+        checks.insert(check(
+            Provider::Deepgram,
+            Transport::Streaming,
+            CheckOutcome::Blocked,
+        ));
+        assert!(skip_live(&config, id, &checks));
+        assert!(!skip_live(&config, "deepgram::nova-2", &checks));
+        checks.insert(check(
+            Provider::Deepgram,
+            Transport::Batch,
+            CheckOutcome::Blocked,
+        ));
+        assert!(skip_live(&config, id, &checks));
+        assert!(!use_streaming_for_recorded(&config, id, &checks));
+        // Streaming-only models retry only when a fresh check verified streaming.
+        let mut streaming_only = NetworkChecks::default();
+        assert!(!corporate_streaming_retry(
+            &config,
+            "elevenlabs::scribe_v2_realtime",
+            &streaming_only
+        ));
+        streaming_only.insert(check(
+            Provider::ElevenLabs,
+            Transport::Streaming,
+            CheckOutcome::Ok,
+        ));
         assert!(corporate_streaming_retry(
             &config,
             "elevenlabs::scribe_v2_realtime",
-            &NetworkChecks::default()
+            &streaming_only
         ));
     }
 }

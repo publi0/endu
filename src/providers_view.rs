@@ -1,8 +1,8 @@
 //! Provider credentials and global request limits.
 
 use crate::desktop_ui::{
-    ACCENT, LINE, MUTED, NEGATIVE, SETTINGS_CONTROL_WIDTH, SURFACE_HOVER, compact_button, rgb,
-    settings_panel, settings_row, settings_section_label, settings_subsection_label, toggle,
+    ACCENT, LINE, MUTED, NEGATIVE, SETTINGS_CONTROL_WIDTH, SURFACE_HOVER, compact_button,
+    layout_item, rgb, settings_panel, settings_row, settings_section_label, toggle,
 };
 use crate::i18n::t;
 use crate::openrouter::{
@@ -10,6 +10,7 @@ use crate::openrouter::{
     settings_view::{self, ConfigChanged, KeyChanged, OpenRouterSettings},
 };
 use crate::providers::Provider;
+use crate::providers::network_check::supported_transports;
 use crate::providers::network_check::{CheckOutcome, NetworkChecks};
 use crate::text_input::{Changed, Dismissed, EditFinished, Submitted, TextInput};
 use gpui::{
@@ -76,7 +77,8 @@ pub struct ProvidersView {
     error: Option<String>,
     network_checks: NetworkChecks,
     network_checking: bool,
-    network_error: Option<String>,
+    retry_error: Option<String>,
+    check_error: Option<String>,
     network_toggle_focus: FocusHandle,
     network_check_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -146,7 +148,8 @@ impl ProvidersView {
             }));
             input
         });
-        for (_, key) in &keys {
+        for (provider, key) in &keys {
+            let provider = *provider;
             subscriptions.push(cx.observe(key, |this, _, cx| {
                 // Initial asynchronous lookups notify without KeyChanged.
                 // Availability events carry identities only, never keys.
@@ -157,10 +160,16 @@ impl ProvidersView {
                 }
                 cx.notify();
             }));
-            subscriptions.push(cx.subscribe(key, |this, _, _: &KeyChanged, cx| {
+            subscriptions.push(cx.subscribe(key, move |this, _, _: &KeyChanged, cx| {
                 // Keychain migration may remove a plaintext key. Re-read only
                 // the small config file, after the operation has completed.
+                this.retry_error = None;
+                this.check_error = None;
                 if !this.preview {
+                    this.network_checks.remove_provider(provider);
+                    if let Err(error) = this.network_checks.save() {
+                        tracing::warn!(%error, "could not clear network checks after key change");
+                    }
                     match crate::openrouter::load_config() {
                         Ok(config) => this.refresh(config, cx),
                         Err(error) => this.error = Some(format!("{error:#}")),
@@ -182,10 +191,10 @@ impl ProvidersView {
         subscriptions.push(cx.observe(&global, |_, _, cx| cx.notify()));
         let network_checks = if preview {
             NetworkChecks::preview_fixture()
+        } else if cfg!(test) {
+            crate::providers::network_check::active()
         } else {
-            let checks = NetworkChecks::load_from_disk();
-            crate::providers::network_check::apply_runtime(&checks);
-            checks
+            crate::providers::network_check::initialize_runtime_for_config(&config)
         };
         Self {
             preview,
@@ -203,7 +212,8 @@ impl ProvidersView {
             error,
             network_checks,
             network_checking: false,
-            network_error: None,
+            retry_error: None,
+            check_error: None,
             network_toggle_focus: cx.focus_handle().tab_stop(true),
             network_check_focus: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
@@ -231,9 +241,21 @@ impl ProvidersView {
             .iter()
             .any(|(_, key)| key.read(cx).has_key_operation())
     }
+    fn keys_loading(&self, cx: &gpui::App) -> bool {
+        self.keys
+            .iter()
+            .any(|(_, key)| key.read(cx).key_status().is_none())
+    }
+    fn refresh_network_checks_for_config(&mut self, config: &Config) {
+        if !self.preview && !cfg!(test) {
+            self.network_checks = NetworkChecks::load_for_config(config);
+            crate::providers::network_check::apply_runtime(&self.network_checks);
+        }
+    }
     pub fn refresh(&mut self, config: Config, cx: &mut Context<Self>) {
         self.config = config.clone();
         self.error = None;
+        self.refresh_network_checks_for_config(&config);
         self.load_microsoft(cx);
         self.global
             .update(cx, |view, cx| view.refresh_config(config.clone(), cx));
@@ -245,6 +267,9 @@ impl ProvidersView {
     pub fn apply_imported_config(&mut self, config: Config, cx: &mut Context<Self>) {
         self.config = config.clone();
         self.error = None;
+        self.retry_error = None;
+        self.check_error = None;
+        self.refresh_network_checks_for_config(&config);
         self.microsoft_dirty = [false; 3];
         self.microsoft_errors = std::array::from_fn(|_| None);
         self.load_microsoft(cx);
@@ -256,6 +281,7 @@ impl ProvidersView {
                 view.apply_imported_config(config.clone(), cx)
             });
         }
+        cx.emit(ProvidersChanged);
         cx.notify();
     }
     pub fn sync_key_status(
@@ -393,6 +419,9 @@ impl ProvidersView {
     }
 
     fn toggle_corporate_retry(&mut self, cx: &mut Context<Self>) {
+        if self.network_checking {
+            return;
+        }
         let enabled = !self.config.transcription.corporate_network_retry;
         let edit = |base: &Config| {
             let mut config = base.clone();
@@ -409,37 +438,37 @@ impl ProvidersView {
         };
         match saved {
             Ok(config) => {
-                self.network_error = None;
+                self.retry_error = None;
                 self.refresh(config, cx);
                 cx.emit(ProvidersChanged);
             }
             Err(error) => {
-                self.network_error = Some(error);
+                self.retry_error = Some(error);
                 cx.notify();
             }
         }
     }
 
     fn check_endpoints(&mut self, cx: &mut Context<Self>) {
-        if self.network_checking {
+        if self.network_checking || self.keys_loading(cx) {
             return;
         }
         if self.preview {
             self.network_checks = NetworkChecks::preview_fixture();
-            self.network_error = None;
+            self.check_error = None;
             cx.emit(ProvidersChanged);
             cx.notify();
             return;
         }
         let providers = self.available_providers(cx);
         if providers.is_empty() {
-            self.network_error =
-                Some(t("Add a provider key in Providers before checking endpoints.").into());
+            self.check_error =
+                Some(t("Add a provider key above before checking endpoints.").into());
             cx.notify();
             return;
         }
         self.network_checking = true;
-        self.network_error = None;
+        self.check_error = None;
         cx.notify();
         let config = self.config.clone();
         cx.spawn(async move |this, cx| {
@@ -454,10 +483,10 @@ impl ProvidersView {
                 match result {
                     Ok(checks) => {
                         this.network_checks = checks;
-                        this.network_error = None;
+                        this.check_error = None;
                         cx.emit(ProvidersChanged);
                     }
-                    Err(error) => this.network_error = Some(error),
+                    Err(error) => this.check_error = Some(error),
                 }
                 cx.notify();
             });
@@ -465,77 +494,164 @@ impl ProvidersView {
         .detach();
     }
 
-    fn provider_check_status(&self, provider: Provider) -> (String, bool) {
-        let mut healthy = true;
-        let parts: Vec<String> = crate::providers::network_check::supported_transports(provider)
+    fn provider_status_lines(&self, provider: Provider) -> Vec<(String, bool)> {
+        supported_transports(provider)
             .into_iter()
             .map(|transport| {
-                let status = match self.network_checks.get(provider, transport) {
+                let (status, failed) = match self.network_checks.get(provider, transport) {
                     Some(check) if check.outcome == CheckOutcome::Ok => {
-                        tf!("OK · {ms} ms", ms = check.latency_ms)
+                        (tf!("OK · {ms} ms", ms = check.latency_ms), false)
                     }
-                    Some(check) => {
-                        healthy = false;
-                        check.outcome.label().to_owned()
-                    }
-                    None => t("Not checked").to_owned(),
+                    Some(check) => (check.outcome.label().to_owned(), true),
+                    None => (t("Not checked").to_owned(), false),
                 };
-                format!("{}: {status}", transport.label())
+                let age = self
+                    .network_checks
+                    .get(provider, transport)
+                    .map(|check| check_age(check.checked_at_ms));
+                let line = match age {
+                    Some(age) => format!("{}: {status} · {age}", transport.label()),
+                    None => format!("{}: {status}", transport.label()),
+                };
+                (line, failed)
             })
-            .collect();
-        (parts.join(" · "), healthy)
+            .collect()
     }
 
     fn render_network_section(&self, cx: &mut Context<Self>) -> gpui::Div {
         let enabled = self.config.transcription.corporate_network_retry;
-        let toggle_control = div()
+        let busy = self.network_checking;
+        let toggle_control = layout_item(div())
             .id("corporate-network-retry")
             .debug_selector(|| "corporate-network-retry".into())
             .track_focus(&self.network_toggle_focus)
             .w(px(SETTINGS_CONTROL_WIDTH))
             .h(px(crate::desktop_ui::CONTROL_HEIGHT))
+            .flex_none()
             .flex()
             .items_center()
             .justify_end()
             .rounded_sm()
             .cursor_pointer()
+            .when(busy, |control| control.opacity(0.45))
             .hover(|style| style.bg(rgb(SURFACE_HOVER)))
             .focus(|style| style.bg(rgb(SURFACE_HOVER)))
             .child(toggle(if enabled { 1.0 } else { 0.0 }))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_corporate_retry(cx)));
-        let check_control = div().flex().items_center().justify_end().gap_2().child(
-            compact_button(gpui::SharedString::from(t("Check endpoints")))
-                .id("network-check-endpoints")
-                .debug_selector(|| "network-check-endpoints".into())
-                .track_focus(&self.network_check_focus)
-                .focus(|style| style.border_color(rgb(ACCENT)))
-                .flex_none()
-                .border_1()
-                .border_color(rgb(LINE))
-                .when(self.network_checking, |button| button.opacity(0.45))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !this.network_checking {
-                        this.check_endpoints(cx);
-                    }
-                })),
-        );
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.network_toggle_focus.focus(window, cx);
+                this.toggle_corporate_retry(cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let modifiers = event.keystroke.modifiers;
+                if modifiers.platform || modifiers.control || modifiers.alt || event.is_held {
+                    return;
+                }
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.network_toggle_focus.focus(window, cx);
+                    this.toggle_corporate_retry(cx);
+                    cx.stop_propagation();
+                }
+            }));
         let available = self.available_providers(cx);
-        let mut panel = settings_panel()
+        let keys_loading = self.keys_loading(cx);
+        let can_check = !keys_loading && !available.is_empty() && !busy;
+        let check_label = if busy {
+            t("Checking endpoints…")
+        } else {
+            t("Check endpoints")
+        };
+        let check_control = layout_item(div())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .child(
+                compact_button(gpui::SharedString::from(check_label))
+                    .id("network-check-endpoints")
+                    .debug_selector(|| "network-check-endpoints".into())
+                    .track_focus(&self.network_check_focus)
+                    .focus(|style| style.border_color(rgb(ACCENT)))
+                    .flex_none()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .when(!can_check, |button| button.opacity(0.45))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.network_check_focus.focus(window, cx);
+                        if !this.network_checking
+                            && !this.keys_loading(cx)
+                            && !this.available_providers(cx).is_empty()
+                        {
+                            this.check_endpoints(cx);
+                        }
+                    }))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        let modifiers = event.keystroke.modifiers;
+                        if modifiers.platform || modifiers.control || modifiers.alt || event.is_held
+                        {
+                            return;
+                        }
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            this.network_check_focus.focus(window, cx);
+                            if !this.network_checking
+                                && !this.keys_loading(cx)
+                                && !this.available_providers(cx).is_empty()
+                            {
+                                this.check_endpoints(cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    })),
+            );
+        let row_error = |error: &Option<String>| {
+            error.as_ref().map(|error| {
+                div()
+                    .px(px(16.0))
+                    .pb_3()
+                    .text_size(px(11.0))
+                    .line_height(px(16.0))
+                    .text_color(rgb(NEGATIVE))
+                    .child(error.clone())
+            })
+        };
+        let toggle_row = div()
             .child(settings_row(
                 t("Corporate network retry"),
-                t("When a checked transport is blocked, use the working transport and retry live streaming when recorded audio is unavailable."),
+                t("Uses the last endpoint check to switch transports and retry the working one when the other is blocked."),
                 toggle_control,
             ))
+            .children(row_error(&self.retry_error));
+        let check_row = div()
             .child(settings_row(
                 t("Endpoint checks"),
-                t("Sends the bundled synthetic clip to the recorded audio and live endpoints; a proxy block shows here even when the key test passes."),
+                t("Tests every provider with a saved key using the bundled synthetic clip (about two seconds of audio). Results stay on this computer, expire automatically and never change your models."),
                 check_control,
+            ))
+            .children(row_error(&self.check_error));
+        let mut panel = settings_panel().child(toggle_row).child(check_row);
+        if available.is_empty() {
+            panel = panel.child(settings_row(
+                if keys_loading {
+                    t("Loading provider keys…")
+                } else {
+                    t("No providers to check")
+                },
+                if keys_loading {
+                    ""
+                } else {
+                    t("Add a provider key above to check its endpoints.")
+                },
+                div()
+                    .w(px(SETTINGS_CONTROL_WIDTH))
+                    .h(px(crate::desktop_ui::CONTROL_HEIGHT))
+                    .flex_none(),
             ));
+        }
         for provider in Provider::ALL {
             if !available.contains(&provider) {
                 continue;
             }
-            let (status, healthy) = self.provider_check_status(provider);
+            let lines = self.provider_status_lines(provider);
             panel = panel.child(settings_row(
                 provider.label(),
                 "",
@@ -543,30 +659,37 @@ impl ProvidersView {
                     .debug_selector(move || format!("provider-network-status-{}", provider.id()))
                     .w(px(SETTINGS_CONTROL_WIDTH))
                     .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
                     .whitespace_normal()
                     .text_size(px(11.0))
                     .line_height(px(16.0))
-                    .text_color(rgb(if healthy { MUTED } else { NEGATIVE }))
-                    .child(status),
+                    .children(lines.into_iter().map(|(line, failed)| {
+                        div()
+                            .text_color(rgb(if failed { NEGATIVE } else { MUTED }))
+                            .child(line)
+                    })),
             ));
         }
         div()
             .debug_selector(|| "providers-network-checks".into())
-            .child(settings_subsection_label(t("Network compatibility")))
+            .child(settings_section_label(t("Network compatibility")))
             .child(panel)
-            .children(self.network_error.clone().map(|error| {
-                div()
-                    .px_1()
-                    .pt_2()
-                    .text_size(px(11.0))
-                    .line_height(px(16.0))
-                    .text_color(rgb(NEGATIVE))
-                    .child(error)
-            }))
     }
 
     pub fn close_pickers(&mut self, cx: &mut Context<Self>) {
         self.global.update(cx, |view, cx| view.close_pickers(cx));
+    }
+}
+
+fn check_age(checked_at_ms: u64) -> String {
+    let seconds = crate::events::now_ms().saturating_sub(checked_at_ms) / 1_000;
+    match seconds {
+        0..=59 => t("now").into(),
+        60..=3_599 => tf!("{minutes}m ago", minutes = seconds / 60),
+        3_600..=86_399 => tf!("{hours}h ago", hours = seconds / 3_600),
+        _ => tf!("{days}d ago", days = seconds / 86_400),
     }
 }
 
@@ -674,11 +797,47 @@ mod tests {
                     !view.network_checks.checks.is_empty(),
                     "preview check populates offline fixture statuses"
                 );
-                let (status, healthy) = view.provider_check_status(Provider::OpenAi);
-                assert!(status.contains("Recorded") && status.contains("Live"));
-                assert!(healthy);
+                let lines = view.provider_status_lines(Provider::OpenAi);
+                assert_eq!(lines.len(), 2);
+                assert!(lines.iter().all(|(line, failed)| {
+                    line.contains("Recorded") || line.contains("Live") && !*failed
+                }));
+                assert!(
+                    lines
+                        .iter()
+                        .any(|(line, failed)| line.contains("Recorded") && !*failed)
+                );
+                assert!(
+                    lines
+                        .iter()
+                        .any(|(line, failed)| line.contains("Live") && !*failed)
+                );
             })
         });
+        // Clicking focuses the control and Enter/Space toggle it from the keyboard.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("corporate-network-retry").unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(view.read(cx).config.transcription.corporate_network_retry);
+            assert!(view.read(cx).network_toggle_focus.is_focused(window));
+        });
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!view.read(cx).config.transcription.corporate_network_retry));
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).config.transcription.corporate_network_retry));
     }
 
     #[gpui::test]

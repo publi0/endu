@@ -159,7 +159,7 @@ pub struct CapabilityBadge {
     pub symbol: &'static str,
     pub label: &'static str,
     pub transport: Option<crate::providers::network_check::Transport>,
-    pub blocked: bool,
+    pub failed: bool,
 }
 
 /// SF Symbol and short text; render each pair without shrinking or ellipsis.
@@ -185,14 +185,14 @@ pub fn capability_badges_with_checks(
     use crate::providers::network_check::Transport;
     let model = crate::providers::ModelRef::parse(id);
     let caps = model.capabilities();
-    let blocked = |transport: Transport| checks.blocked(model.provider, transport);
+    let failed = |transport: Transport| checks.failed(model.provider, transport);
     let mut labels = Vec::new();
     if caps.batch {
         labels.push(CapabilityBadge {
             symbol: "doc",
             label: "Recorded",
             transport: Some(Transport::Batch),
-            blocked: blocked(Transport::Batch),
+            failed: failed(Transport::Batch),
         });
     }
     if caps.streaming {
@@ -200,7 +200,7 @@ pub fn capability_badges_with_checks(
             symbol: "bolt.fill",
             label: "Live",
             transport: Some(Transport::Streaming),
-            blocked: blocked(Transport::Streaming),
+            failed: failed(Transport::Streaming),
         });
     }
     if caps.keywords || verified_keywords {
@@ -208,7 +208,7 @@ pub fn capability_badges_with_checks(
             symbol: "number",
             label: "Keywords",
             transport: None,
-            blocked: false,
+            failed: false,
         });
     }
     if caps.prompt {
@@ -216,7 +216,7 @@ pub fn capability_badges_with_checks(
             symbol: "text.alignleft",
             label: "Context",
             transport: None,
-            blocked: false,
+            failed: false,
         });
     }
     if caps.formatting {
@@ -224,7 +224,7 @@ pub fn capability_badges_with_checks(
             symbol: "textformat",
             label: "Format",
             transport: None,
-            blocked: false,
+            failed: false,
         });
     }
     if caps.no_verbatim {
@@ -232,7 +232,7 @@ pub fn capability_badges_with_checks(
             symbol: "sparkles",
             label: "Clean",
             transport: None,
-            blocked: false,
+            failed: false,
         });
     }
     labels
@@ -617,7 +617,7 @@ mod tests {
             model: "deepgram::nova-3".into(),
             outcome: CheckOutcome::Blocked,
             latency_ms: 20,
-            checked_at_ms: 1,
+            checked_at_ms: crate::events::now_ms(),
         });
         let badges = capability_badges_with_checks("deepgram::nova-3", false, &checks);
         let recorded = badges
@@ -625,13 +625,13 @@ mod tests {
             .find(|badge| badge.label == "Recorded")
             .unwrap();
         let live = badges.iter().find(|badge| badge.label == "Live").unwrap();
-        assert!(!recorded.blocked);
-        assert!(live.blocked);
+        assert!(!recorded.failed);
+        assert!(live.failed);
         assert_eq!(live.transport, Some(Transport::Streaming));
         assert!(
             capability_badges_with_checks("deepgram::nova-3", false, &NetworkChecks::default())
                 .iter()
-                .all(|badge| !badge.blocked)
+                .all(|badge| !badge.failed)
         );
     }
 

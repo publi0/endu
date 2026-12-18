@@ -757,7 +757,9 @@ pub(crate) fn probe_recorded(
     if !model.capabilities().batch {
         return Err(CheckOutcome::Unavailable);
     }
-    let options = super::options(config, model_id);
+    let mut options = super::options(config, model_id);
+    options.prompt.clear();
+    options.temperature = None;
     if options.validate().is_err() {
         return Err(CheckOutcome::Unavailable);
     }
@@ -1272,6 +1274,9 @@ struct Progress {
     telemetry: DictationTelemetry,
     /// Audio and language of the request being recorded, for cost estimates.
     billing: Billing,
+    /// Models whose live capture already failed in this dictation, so the
+    /// corporate fallback counts as the single retry instead of retrying again.
+    live_failed_models: Vec<String>,
 }
 
 impl Progress {
@@ -1283,11 +1288,32 @@ impl Progress {
         success: bool,
         cost_usd: Option<f64>,
     ) {
-        let mode = if streaming {
+        let pricing_mode = if streaming {
             RequestMode::Live
         } else {
             RequestMode::Recorded
         };
+        self.execution_with_pricing(
+            model,
+            streaming,
+            keyword_count,
+            success,
+            cost_usd,
+            pricing_mode,
+        );
+    }
+
+    /// Reports the execution as live/recorded capture while pricing a
+    /// completed-audio WebSocket at the provider's streaming rate.
+    fn execution_with_pricing(
+        &mut self,
+        model: ModelRef<'_>,
+        streaming: bool,
+        keyword_count: usize,
+        success: bool,
+        cost_usd: Option<f64>,
+        pricing_mode: RequestMode,
+    ) {
         self.executions.push(ExecutionReport {
             provider: model.provider.id().into(),
             model: model.model.into(),
@@ -1296,7 +1322,13 @@ impl Progress {
             outcome: if success { "success" } else { "failed" }.into(),
             error: None,
             cost_usd,
-            estimated_cost_usd: self.estimate(model, mode, keyword_count, success, cost_usd),
+            estimated_cost_usd: self.estimate(
+                model,
+                pricing_mode,
+                keyword_count,
+                success,
+                cost_usd,
+            ),
         });
     }
     /// Only successful requests without a reported cost are estimated: a
@@ -1328,9 +1360,28 @@ impl Progress {
         cost_usd: Option<f64>,
         retried: bool,
     ) {
+        self.attempt_with_pricing(model, mode, mode, keyword_count, outcome, cost_usd, retried);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attempt_with_pricing(
+        &mut self,
+        model: ModelRef<'_>,
+        mode: RequestMode,
+        pricing_mode: RequestMode,
+        keyword_count: usize,
+        outcome: std::result::Result<u64, ErrorKind>,
+        cost_usd: Option<f64>,
+        retried: bool,
+    ) {
         self.telemetry.retried |= retried;
-        let estimated_cost_usd =
-            self.estimate(model, mode, keyword_count, outcome.is_ok(), cost_usd);
+        let estimated_cost_usd = self.estimate(
+            model,
+            pricing_mode,
+            keyword_count,
+            outcome.is_ok(),
+            cost_usd,
+        );
         self.telemetry.attempts.push(AttemptSample {
             model: model.key(),
             mode,
@@ -1504,7 +1555,12 @@ impl Chain<'_> {
                 || super::network_check::use_streaming_for_recorded(self.config, id, &checks);
             // Corporate mode retries the available streaming path once even on
             // a primary with a fallback, when batch is blocked or absent.
+            let live_already_failed = progress
+                .live_failed_models
+                .iter()
+                .any(|failed| failed == id);
             let corporate_retry = use_completed
+                && !live_already_failed
                 && super::network_check::corporate_streaming_retry(self.config, id, &checks);
             let retry_allowed = allow_same_model_retry || corporate_retry;
             let max_retries = if allow_same_model_retry {
@@ -1547,16 +1603,24 @@ impl Chain<'_> {
                     check_cancelled(self.cancelled)?;
                     match result {
                         Ok(result) if !result.text.trim().is_empty() => {
-                            progress.attempt(
+                            progress.attempt_with_pricing(
                                 model,
                                 RequestMode::Recorded,
+                                RequestMode::Live,
                                 result.keyword_count,
                                 Ok(result.latency_ms),
                                 None,
                                 rate_retried || without_hints || fallback_retry_count > 0,
                             );
                             progress.telemetry.used_fallback |= model_index > 0;
-                            progress.execution(model, false, result.keyword_count, true, None);
+                            progress.execution_with_pricing(
+                                model,
+                                false,
+                                result.keyword_count,
+                                true,
+                                None,
+                                RequestMode::Live,
+                            );
                             return Ok(Success {
                                 text: result.text.trim().into(),
                                 model: id.into(),
@@ -1565,15 +1629,23 @@ impl Chain<'_> {
                             });
                         }
                         Ok(result) => {
-                            progress.attempt(
+                            progress.attempt_with_pricing(
                                 model,
                                 RequestMode::Recorded,
+                                RequestMode::Live,
                                 result.keyword_count,
                                 Err(ErrorKind::InvalidResponse),
                                 None,
                                 rate_retried || without_hints || fallback_retry_count > 0,
                             );
-                            progress.execution(model, false, result.keyword_count, false, None);
+                            progress.execution_with_pricing(
+                                model,
+                                false,
+                                result.keyword_count,
+                                false,
+                                None,
+                                RequestMode::Live,
+                            );
                             progress.fail(
                                 id,
                                 ErrorKind::InvalidResponse,
@@ -1608,21 +1680,23 @@ impl Chain<'_> {
                             let kind =
                                 live_error.map_or(ErrorKind::Network, |error| error.error_kind);
                             if live_error.is_none_or(|error| error.attempted) {
-                                progress.attempt(
+                                progress.attempt_with_pricing(
                                     model,
                                     RequestMode::Recorded,
+                                    RequestMode::Live,
                                     live_error.map_or(0, |error| error.keyword_count),
                                     Err(kind),
                                     None,
                                     rate_retried || without_hints || fallback_retry_count > 0,
                                 );
                             }
-                            progress.execution(
+                            progress.execution_with_pricing(
                                 model,
                                 false,
                                 live_error.map_or(0, |error| error.keyword_count),
                                 false,
                                 None,
+                                RequestMode::Live,
                             );
                             if !without_hints
                                 && !keywords(model, self.vocabulary).is_empty()
@@ -2238,9 +2312,6 @@ fn transcribe_configured_with_cancel(
     completed: &mut CompletedSender<'_>,
     sleep: &mut dyn FnMut(Duration),
 ) -> Result<Transcription> {
-    let checks = super::network_check::active();
-    let live =
-        live.filter(|live| !super::network_check::skip_live(config, live.model_id(), &checks));
     let cancelled =
         cancelled.or_else(|| live.as_ref().map(streaming::PendingLive::cancellation_flag));
     // Returning without a sample (cancellation) leaves streamed audio unaccounted,
@@ -2357,6 +2428,7 @@ fn transcribe_configured_with_cancel(
             Ok(result) => {
                 check_cancelled(cancelled.as_deref())?;
                 live_failed_primary = true;
+                progress.live_failed_models.push(model_id.clone());
                 progress.attempt(
                     ModelRef::parse(&model_id),
                     RequestMode::Live,
@@ -2390,6 +2462,7 @@ fn transcribe_configured_with_cancel(
             Err(error) => {
                 check_cancelled(cancelled.as_deref())?;
                 live_failed_primary = true;
+                progress.live_failed_models.push(model_id.clone());
                 let live_error = error.downcast_ref::<streaming::LiveError>();
                 let status = live_error.and_then(|error| error.status);
                 if status == Some(401)
@@ -2768,6 +2841,61 @@ mod tests {
         // Nova-2 with Auto uploads to Deepgram, which drops idle sockets in ~5 s.
         assert_eq!(streaming::live_primary(&cases[4]), None);
         assert_eq!(upload_origin_unless_live(&cases[4], &|_| true), None);
+    }
+
+    #[test]
+    fn prewarm_follows_corporate_transport_checks() {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let mut config = config(&["grok::grok-voice-transcribe-2.0", "openai/gpt-transcribe"]);
+        config.transcription.corporate_network_retry = true;
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            provider: Provider::Grok,
+            transport: Transport::Batch,
+            model: "grok::grok-voice-transcribe-2.0".into(),
+            outcome: CheckOutcome::Blocked,
+            latency_ms: 10,
+            checked_at_ms: crate::events::now_ms(),
+        });
+        checks.insert(EndpointCheck {
+            provider: Provider::Grok,
+            transport: Transport::Streaming,
+            model: "grok::grok-voice-transcribe-2.0".into(),
+            outcome: CheckOutcome::Ok,
+            latency_ms: 10,
+            checked_at_ms: crate::events::now_ms(),
+        });
+        crate::providers::network_check::with_test_checks(checks.clone(), || {
+            // The primary streams and a recorded request would use the
+            // WebSocket, so warm the next HTTP fallback instead of Grok.
+            assert_eq!(
+                streaming::live_primary(&config),
+                Some("grok::grok-voice-transcribe-2.0")
+            );
+            assert_eq!(
+                recorded_upload_origin(&config, &|_| true).map(|origin| origin.url),
+                Some("https://openrouter.ai/".into())
+            );
+        });
+        let mut streaming_blocked = checks;
+        streaming_blocked.insert(EndpointCheck {
+            provider: Provider::Grok,
+            transport: Transport::Streaming,
+            model: "grok::grok-voice-transcribe-2.0".into(),
+            outcome: CheckOutcome::Blocked,
+            latency_ms: 10,
+            checked_at_ms: crate::events::now_ms(),
+        });
+        crate::providers::network_check::with_test_checks(streaming_blocked, || {
+            // Live capture is skipped, so the recorded upload warms Grok.
+            assert_eq!(streaming::live_primary(&config), None);
+            assert_eq!(
+                recorded_upload_origin(&config, &|_| true).map(|origin| origin.url),
+                Some("https://api.x.ai/".into())
+            );
+        });
     }
 
     #[test]
@@ -6397,7 +6525,7 @@ mod tests {
             model: String::new(),
             outcome,
             latency_ms: 12,
-            checked_at_ms: 1,
+            checked_at_ms: crate::events::now_ms(),
         }
     }
 
@@ -6421,9 +6549,9 @@ mod tests {
         let speech = vec![0.1f32; 1_600];
         let vocabulary = Snapshot::default();
         let hints = HintPlan::default();
-        let result = crate::providers::network_check::with_test_checks(checks, || {
+        let (result, progress) = crate::providers::network_check::with_test_checks(checks, || {
             let mut progress = Progress::default();
-            Chain {
+            let result = Chain {
                 config: &config,
                 vocabulary: &vocabulary,
                 hints: &hints,
@@ -6443,10 +6571,24 @@ mod tests {
                     })
                 },
                 &mut |_| panic!("no retry needed"),
-            )
-        })
-        .unwrap();
+            );
+            (result, progress)
+        });
+        let result = result.unwrap();
         assert_eq!(result.text, "through live websocket");
+        let expected_live_estimate = pricing::estimate(
+            ModelRef::parse("deepgram::nova-3"),
+            RequestMode::Live,
+            Billing {
+                audio_ms: 100,
+                auto_language: true,
+            },
+            0,
+        );
+        assert_eq!(
+            progress.executions[0].estimated_cost_usd, expected_live_estimate,
+            "completed-audio WebSocket uses streaming pricing"
+        );
 
         // With the toggle off, the same blocked check does not change routing.
         config.transcription.corporate_network_retry = false;
@@ -6487,7 +6629,7 @@ mod tests {
     }
 
     #[test]
-    fn corporate_retry_recovers_primary_over_live_even_with_a_fallback() {
+    fn corporate_retry_retries_streaming_once_when_batch_is_blocked() {
         use crate::providers::network_check::{
             CheckOutcome, EndpointCheck, NetworkChecks, Transport,
         };
@@ -6512,12 +6654,11 @@ mod tests {
                 hints: &hints,
                 cancelled: None,
             }
-            .run_inner(
+            .run(
                 &speech,
                 Duration::ZERO,
-                true,
                 &mut progress,
-                &mut |_, _| panic!("fallback POST must not run when live can retry"),
+                &mut |_, _| panic!("fallback POST must not run when live retries succeed"),
                 &mut |id, _, _, _| {
                     calls += 1;
                     if calls == 1 {
@@ -6541,6 +6682,63 @@ mod tests {
     }
 
     #[test]
+    fn corporate_retry_after_failed_live_counts_completed_streaming_as_its_retry() {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let mut config = config(&["deepgram::nova-3", "openai/gpt-transcribe"]);
+        config.transcription.corporate_network_retry = true;
+        config.transcription.trim_silence = false;
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            model: "deepgram::nova-3".into(),
+            ..check(Provider::Deepgram, Transport::Batch, CheckOutcome::Blocked)
+        });
+        let speech = vec![0.1f32; 1_600];
+        let vocabulary = Snapshot::default();
+        let hints = HintPlan::default();
+        let mut completed_calls = 0;
+        let mut post_calls = 0;
+        let mut sleeps = Vec::new();
+        let result = crate::providers::network_check::with_test_checks(checks, || {
+            let mut progress = Progress::default();
+            progress.live_failed_models.push("deepgram::nova-3".into());
+            Chain {
+                config: &config,
+                vocabulary: &vocabulary,
+                hints: &hints,
+                cancelled: None,
+            }
+            .run_inner(
+                &speech,
+                Duration::ZERO,
+                true,
+                &mut progress,
+                &mut |_, _| {
+                    post_calls += 1;
+                    (
+                        Ok(response(200, r#"{"text":"fallback after live"}"#, None)),
+                        Duration::from_millis(10),
+                    )
+                },
+                &mut |_, _, _, _| {
+                    completed_calls += 1;
+                    Err(streaming::fixture_error(None, false))
+                },
+                &mut |wait| sleeps.push(wait),
+            )
+        })
+        .unwrap();
+        assert_eq!(result.text, "fallback after live");
+        assert_eq!(
+            completed_calls, 1,
+            "completed streaming is the single live retry"
+        );
+        assert_eq!(post_calls, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
     fn corporate_streaming_only_primary_retries_streaming_once_before_fallback() {
         let mut config = config(&["elevenlabs::scribe_v2_realtime", "openai/gpt-transcribe"]);
         config.transcription.corporate_network_retry = true;
@@ -6549,38 +6747,41 @@ mod tests {
         let vocabulary = Snapshot::default();
         let hints = HintPlan::default();
         let mut calls = 0;
-        let result = crate::providers::network_check::with_test_checks(
-            crate::providers::network_check::NetworkChecks::default(),
-            || {
-                let mut progress = Progress::default();
-                Chain {
-                    config: &config,
-                    vocabulary: &vocabulary,
-                    hints: &hints,
-                    cancelled: None,
-                }
-                .run(
-                    &speech,
-                    Duration::ZERO,
-                    &mut progress,
-                    &mut |_, _| panic!("streaming-only model never POSTs"),
-                    &mut |id, _, _, _| {
-                        calls += 1;
-                        if calls == 1 {
-                            Err(streaming::fixture_error(None, false))
-                        } else {
-                            Ok(streaming::LiveResult {
-                                text: "streaming retry".into(),
-                                model: id.into(),
-                                keyword_count: 0,
-                                latency_ms: 11,
-                            })
-                        }
-                    },
-                    &mut |_| {},
-                )
-            },
-        )
+        let mut checks = crate::providers::network_check::NetworkChecks::default();
+        checks.insert(check(
+            Provider::ElevenLabs,
+            crate::providers::network_check::Transport::Streaming,
+            crate::providers::network_check::CheckOutcome::Ok,
+        ));
+        let result = crate::providers::network_check::with_test_checks(checks, || {
+            let mut progress = Progress::default();
+            Chain {
+                config: &config,
+                vocabulary: &vocabulary,
+                hints: &hints,
+                cancelled: None,
+            }
+            .run(
+                &speech,
+                Duration::ZERO,
+                &mut progress,
+                &mut |_, _| panic!("streaming-only model never POSTs"),
+                &mut |id, _, _, _| {
+                    calls += 1;
+                    if calls == 1 {
+                        Err(streaming::fixture_error(None, false))
+                    } else {
+                        Ok(streaming::LiveResult {
+                            text: "streaming retry".into(),
+                            model: id.into(),
+                            keyword_count: 0,
+                            latency_ms: 11,
+                        })
+                    }
+                },
+                &mut |_| {},
+            )
+        })
         .unwrap();
         assert_eq!(result.text, "streaming retry");
         assert_eq!(calls, 2);

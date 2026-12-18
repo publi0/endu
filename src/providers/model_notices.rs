@@ -116,19 +116,40 @@ pub fn model_notices_with_network(
     let mut notices = model_notices(config, id);
     let model = ModelRef::parse(id);
     let caps = model.capabilities();
-    let batch_blocked = caps.batch && checks.blocked(model.provider, Transport::Batch);
-    let stream_blocked = caps.streaming && checks.blocked(model.provider, Transport::Streaming);
-    let notice = match (batch_blocked, stream_blocked, caps.batch, caps.streaming) {
+    let options = options(config, id);
+    let batch_failed = caps.batch && checks.failed(model.provider, Transport::Batch);
+    let stream_failed = caps.streaming && checks.failed(model.provider, Transport::Streaming);
+    let corporate = config.transcription.corporate_network_retry;
+    let stream_ready = caps.streaming
+        && options.streaming
+        && model.can_stream_language(&options.language)
+        && !stream_failed;
+    let batch_ready = caps.batch && !batch_failed;
+    let notice = match (batch_failed, stream_failed, caps.batch, caps.streaming) {
         (true, true, _, _) => Some((
             t("Both recorded audio and live streaming failed the last network check."),
             true,
         )),
         (true, false, true, true) => Some((
-            t("Recorded audio failed the last network check; live streaming remains available."),
+            if corporate && stream_ready {
+                t("Recorded audio failed the last network check; live streaming will be used.")
+            } else if !corporate {
+                t(
+                    "Recorded audio failed the last network check; enable Corporate network retry to use live streaming.",
+                )
+            } else if stream_ready {
+                t("Recorded audio failed the last network check; live streaming remains available.")
+            } else {
+                t("Recorded audio failed the last network check.")
+            },
             true,
         )),
         (false, true, true, true) => Some((
-            t("Live streaming failed the last network check; recorded audio remains available."),
+            if corporate && batch_ready {
+                t("Live streaming failed the last network check; recorded audio will be used.")
+            } else {
+                t("Live streaming failed the last network check; recorded audio remains available.")
+            },
             true,
         )),
         (true, false, true, false) => Some((
@@ -208,12 +229,16 @@ mod tests {
             model: "deepgram::nova-3".into(),
             outcome: CheckOutcome::Blocked,
             latency_ms: 12,
-            checked_at_ms: 1,
+            checked_at_ms: crate::events::now_ms(),
         });
         let notices = model_notices_with_network(&config, "deepgram::nova-3", &checks);
         assert_eq!(notices.len(), 1);
         assert!(notices[0].is_error);
-        assert!(notices[0].text.contains("Recorded audio failed"));
+        assert!(notices[0].text.contains("Corporate network retry"));
+        let mut corporate = config.clone();
+        corporate.transcription.corporate_network_retry = true;
+        let notices = model_notices_with_network(&corporate, "deepgram::nova-3", &checks);
+        assert!(notices[0].text.contains("live streaming will be used"));
 
         checks.insert(EndpointCheck {
             provider: Provider::OpenAi,
@@ -221,7 +246,7 @@ mod tests {
             model: "openai::gpt-live-transcribe".into(),
             outcome: CheckOutcome::Blocked,
             latency_ms: 12,
-            checked_at_ms: 1,
+            checked_at_ms: crate::events::now_ms(),
         });
         let notices = model_notices_with_network(&config, "openai::gpt-live-transcribe", &checks);
         assert_eq!(notices.len(), 1);

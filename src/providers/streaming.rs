@@ -746,6 +746,19 @@ impl Drop for PendingLive {
     }
 }
 
+/// Probe wrapper: forces neutral model options so a network check never sends
+/// the user's saved prompt/context to the provider.
+pub(crate) fn probe_completed(
+    config: &Config,
+    model_id: &str,
+    samples: &[f32],
+    vocabulary: &Snapshot,
+    timeout: Duration,
+) -> Result<LiveResult> {
+    let probe = super::network_check::probe_config(config, model_id);
+    transcribe_completed(&probe, model_id, samples, vocabulary, timeout, None)
+}
+
 /// A fresh WebSocket for an already completed clip (not reported as live capture).
 pub fn transcribe_completed(
     config: &Config,

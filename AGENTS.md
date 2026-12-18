@@ -146,9 +146,11 @@ Only modules whose name does not say enough:
   Realtime (`*.services.ai.azure.com` + deployment).
 - `openrouter.json` is re-read on every dictation; the chain is the primary
   and at most one fallback (`openrouter::form::MODEL_SLOTS`), and any primary
-  error falls back. Only the primary opens a live session; the fallback
-  receives the finished recording as a file, so live-only models are
-  primary-only.
+  error falls back. Only the primary opens a live capture session; the
+  fallback receives the finished recording as a file, or over the
+  completed-audio WebSocket when its batch transport is blocked, and
+  Recovery's one-off override can use a streaming-only model the same way.
+  Live-only models remain primary-only in the configured fallback chain.
 - A live transcript completes only on the provider's explicit terminal
   acknowledgement after Finish. Never promote an interim segment, a segment
   commit or a socket close to a result, and never paste partial text. Live PCM
@@ -169,12 +171,16 @@ Only modules whose name does not say enough:
   and never log bodies, keys or raw probe errors. HTTP 200 or metadata alone
   never proves hint support (`openrouter::vocabulary_support`).
 - Endpoint network checks run on demand from Providers with the bundled
-  synthetic clip only, store safe outcome categories privately (never exported
-  or logged with bodies), and never change saved model selections. With
-  `corporate_network_retry` enabled, the last check steers transport choice:
-  blocked recorded audio uses live/streaming (with one same-model retry when
-  the other transport is unavailable) and blocked live skips to recorded
-  audio; unknown checks keep the normal path.
+  synthetic clip and neutral model options (never a user prompt, vocabulary or
+  recording), store safe outcome categories privately (never exported or
+  logged with bodies), expire after 12 hours, are tied to the endpoint
+  configuration and never change saved model selections. With
+  `corporate_network_retry` enabled, only a fresh `Blocked` result steers
+  transport choice: blocked recorded audio uses live/streaming (after a failed
+  live capture, the completed WebSocket counts as the one retry), blocked live
+  skips opening live capture, and streaming-only models retry only with a
+  verified streaming check. Auth/transient failures, expired or unknown checks
+  keep the normal path.
 
 ### Output, History and recovery
 

@@ -203,9 +203,7 @@ pub fn load_config() -> Result<Config> {
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     crate::providers::apply_runtime(&config);
     #[cfg(not(test))]
-    crate::providers::network_check::apply_runtime(
-        &crate::providers::network_check::NetworkChecks::load_from_disk(),
-    );
+    crate::providers::network_check::sync_runtime_for_config(&config);
     Ok(config)
 }
 

@@ -1458,9 +1458,9 @@ impl OpenRouterSettings {
                     .enumerate()
                     .map(|(index, badge)| {
                         let label_selector = format!("{selector}-label-{index}");
-                        let color = if badge.blocked { NEGATIVE } else { MUTED };
-                        let text = if badge.blocked {
-                            format!("{} · {}", t(badge.label), t("blocked"))
+                        let color = if badge.failed { NEGATIVE } else { MUTED };
+                        let text = if badge.failed {
+                            format!("{} ✕", t(badge.label))
                         } else {
                             t(badge.label).to_owned()
                         };
@@ -2271,7 +2271,7 @@ mod tests {
             model: "deepgram::nova-3".into(),
             outcome: CheckOutcome::Blocked,
             latency_ms: 30,
-            checked_at_ms: 1,
+            checked_at_ms: crate::events::now_ms(),
         });
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
@@ -2282,6 +2282,57 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("model-notices-0").is_some());
         assert!(cx.debug_bounds("model-capabilities-0-label-0").is_some());
+    }
+
+    #[gpui::test]
+    fn failed_capability_badges_stay_compact_in_every_language(cx: &mut gpui::TestAppContext) {
+        use crate::i18n::{Language, set_test_language};
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| OpenRouterSettings::new(false, true, cx));
+        cx.simulate_resize(gpui::size(px(760.0), px(1800.0)));
+        let mut checks = NetworkChecks::default();
+        for transport in [Transport::Batch, Transport::Streaming] {
+            checks.insert(EndpointCheck {
+                provider: Provider::Deepgram,
+                transport,
+                model: "deepgram::nova-3".into(),
+                outcome: CheckOutcome::Blocked,
+                latency_ms: 20,
+                checked_at_ms: crate::events::now_ms(),
+            });
+        }
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.config.transcription.models = vec!["deepgram::nova-3".into()];
+                view.set_network_checks(checks, cx);
+            })
+        });
+        for language in [Language::English, Language::Portuguese, Language::Spanish] {
+            set_test_language(Some(language));
+            cx.update(|_, cx| {
+                view.update(cx, |_, cx| cx.notify());
+            });
+            cx.run_until_parked();
+            let badge = cx.debug_bounds("model-capabilities-0").unwrap();
+            for (index, selector) in [
+                "model-capabilities-0-label-0",
+                "model-capabilities-0-label-1",
+                "model-capabilities-0-label-2",
+                "model-capabilities-0-label-3",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let label = cx.debug_bounds(selector).unwrap();
+                assert!(
+                    label.right() <= badge.right() + px(1.0),
+                    "{language:?} label {index} overflows: {label:?} outside {badge:?}"
+                );
+            }
+        }
+        set_test_language(None);
     }
 
     #[gpui::test]

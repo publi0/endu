@@ -554,7 +554,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("Letter case", "Maiúsculas e minúsculas"),
     ("Light", "Claro"),
     ("Light or dark", "Claro ou escuro"),
-    ("Live", "Live"),
+    ("Live", "Ao vivo"),
     (
         "Live failed, the recorded clip answered",
         "O live falhou, o clipe gravado respondeu",
@@ -831,7 +831,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Record a short dictation first",
         "Grave um ditado curto primeiro",
     ),
-    ("Recorded", "Recorded"),
+    ("Recorded", "Gravado"),
     ("Recorded retry", "Recorded retry"),
     ("Recording", "Gravação"),
     ("Recording gesture", "Gesto de gravação"),
@@ -1783,7 +1783,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("Key rejected", "Chave rejeitada"),
     (
         "Live streaming failed the last network check on this network.",
-        "A transcrição ao vivo falhou na última verificação de rede nesta rede.",
+        "A transcrição ao vivo falhou na última verificação de rede nesta conexão.",
     ),
     (
         "Live streaming failed the last network check; recorded audio remains available.",
@@ -1795,7 +1795,7 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("OK · {ms} ms", "OK · {ms} ms"),
     (
         "Recorded audio failed the last network check on this network.",
-        "O áudio gravado falhou na última verificação de rede nesta rede.",
+        "O áudio gravado falhou na última verificação de rede nesta conexão.",
     ),
     (
         "Recorded audio failed the last network check; live streaming remains available.",
@@ -1810,4 +1810,39 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Quando um transporte verificado estiver bloqueado, use o transporte que funciona e tente novamente ao vivo quando o áudio gravado estiver indisponível.",
     ),
     ("blocked", "bloqueado"),
+    (
+        "Uses the last endpoint check to switch transports and retry the working one when the other is blocked.",
+        "Usa a última verificação de endpoints para trocar de transporte e repetir pelo que funciona quando o outro está bloqueado.",
+    ),
+    (
+        "Tests every provider with a saved key using the bundled synthetic clip (about two seconds of audio). Results stay on this computer, expire automatically and never change your models.",
+        "Testa todos os provedores com chave salva usando o áudio sintético incluído (cerca de dois segundos). Os resultados ficam neste computador, expiram automaticamente e nunca alteram seus modelos.",
+    ),
+    (
+        "Add a provider key above before checking endpoints.",
+        "Adicione uma chave de provedor acima antes de verificar os endpoints.",
+    ),
+    ("Checking endpoints…", "Verificando endpoints…"),
+    ("Loading provider keys…", "Carregando chaves de provedores…"),
+    ("No providers to check", "Nenhum provedor para verificar"),
+    (
+        "Add a provider key above to check its endpoints.",
+        "Adicione uma chave de provedor acima para verificar seus endpoints.",
+    ),
+    (
+        "Recorded audio failed the last network check; live streaming will be used.",
+        "O áudio gravado falhou na última verificação de rede; a transcrição ao vivo será usada.",
+    ),
+    (
+        "Recorded audio failed the last network check; enable Corporate network retry to use live streaming.",
+        "O áudio gravado falhou na última verificação de rede; ative Nova tentativa em rede corporativa para usar a transcrição ao vivo.",
+    ),
+    (
+        "Recorded audio failed the last network check.",
+        "O áudio gravado falhou na última verificação de rede.",
+    ),
+    (
+        "Live streaming failed the last network check; recorded audio will be used.",
+        "A transcrição ao vivo falhou na última verificação de rede; o áudio gravado será usado.",
+    ),
 ];
