@@ -1864,10 +1864,19 @@ impl OpenRouterSettings {
         cx.notify();
     }
 
-    pub(crate) fn render_advanced(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_advanced(
+        &mut self,
+        extra: Option<AnyElement>,
+        extra_errors: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let header = crate::desktop_ui::disclosure_header(
             t("Advanced"),
-            t("Request limits and API URL"),
+            if extra.is_some() {
+                t("Request limits, API URL and Microsoft resource")
+            } else {
+                t("Request limits and API URL")
+            },
             self.advanced_open,
         )
         .id("openrouter-advanced")
@@ -1904,7 +1913,17 @@ impl OpenRouterSettings {
         let collapsed_feedback = div()
             .debug_selector(|| "advanced-collapsed-feedback".into())
             .when(!self.advanced_open, |feedback| {
-                feedback.children(self.render_error(Scope::Advanced))
+                feedback
+                    .children(self.render_error(Scope::Advanced))
+                    .children(extra_errors.into_iter().map(|error| {
+                        div()
+                            .px_1()
+                            .pt_2()
+                            .text_size(px(11.0))
+                            .line_height(px(16.0))
+                            .text_color(rgb(NEGATIVE))
+                            .child(error)
+                    }))
             });
         let header = div().flex().child(header);
         if !self.advanced_open {
@@ -1964,6 +1983,9 @@ impl OpenRouterSettings {
         div()
             .child(header)
             .child(collapsed_feedback)
+            .when(extra.is_some(), |section| {
+                section.child(crate::desktop_ui::settings_subsection_label(t("Requests")))
+            })
             .child(
                 settings_panel()
                     .child(settings_row(
@@ -2003,6 +2025,7 @@ impl OpenRouterSettings {
                     .child(footer),
             )
             .children(self.render_message(Scope::Advanced))
+            .children(extra)
             .into_any_element()
     }
 }
@@ -2099,7 +2122,7 @@ impl Render for OpenRouterSettings {
                 let row = self.render_key_row(cx).border_b_0();
                 return div().child(row).into_any_element();
             }
-            ViewMode::Global => return self.render_advanced(cx),
+            ViewMode::Global => return self.render_advanced(None, Vec::new(), cx),
             ViewMode::Models => {}
         }
         let models = self.render_models_panel(cx);

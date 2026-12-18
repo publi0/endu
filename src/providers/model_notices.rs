@@ -1,7 +1,7 @@
 //! Per-model notices for selected primary/fallback rows. Pure configuration
 //! inspection: no runtime globals, credentials, file access, or network calls.
 
-use super::{ModelRef, Provider, options};
+use super::{ModelRef, Provider, microsoft_endpoint, options};
 use crate::i18n::t;
 use crate::openrouter::{AUTO_LANGUAGE, Config};
 
@@ -36,6 +36,34 @@ pub fn model_notices(config: &Config, id: &str) -> Vec<ModelNotice> {
             notices.push(ModelNotice {
                 text,
                 is_error: false,
+            });
+        }
+    }
+
+    if model.provider == Provider::Microsoft {
+        let requirement = match model.model {
+            "MAI-Transcribe-2.5" | "MAI-Transcribe-2" => Some((
+                false,
+                t("Check the Microsoft resource endpoint in Providers → Advanced → Microsoft."),
+            )),
+            "MAI-Transcribe-2-Streaming" => Some((
+                true,
+                if config.microsoft.uses_speech_streaming() {
+                    t("Check the Microsoft resource endpoint in Providers → Advanced → Microsoft.")
+                } else {
+                    t(
+                        "Check the Microsoft Realtime endpoint and deployment in Providers → Advanced → Microsoft.",
+                    )
+                },
+            )),
+            _ => None,
+        };
+        if let Some((streaming, text)) = requirement
+            && microsoft_endpoint(config, streaming).is_err()
+        {
+            notices.push(ModelNotice {
+                text,
+                is_error: true,
             });
         }
     }
@@ -86,6 +114,42 @@ mod tests {
             .transcription
             .model_options
             .insert(ModelRef::parse(id).key(), options);
+    }
+
+    #[test]
+    fn microsoft_notices_follow_the_correct_endpoint_and_disappear_when_configured() {
+        let mut config = Config::default();
+        for id in [
+            "microsoft::MAI-Transcribe-2.5",
+            "microsoft::MAI-Transcribe-2",
+            "microsoft::MAI-Transcribe-2-Streaming",
+        ] {
+            let notices = model_notices(&config, id);
+            assert_eq!(notices.len(), 1);
+            assert!(notices[0].is_error);
+            assert!(notices[0].text.contains("Providers → Advanced → Microsoft"));
+        }
+        config.microsoft.endpoint = "https://fixture.cognitiveservices.azure.com".into();
+        assert!(model_notices(&config, "microsoft::MAI-Transcribe-2.5").is_empty());
+        assert!(model_notices(&config, "microsoft::MAI-Transcribe-2").is_empty());
+        assert!(model_notices(&config, "microsoft::MAI-Transcribe-2-Streaming").is_empty());
+        config.microsoft.streaming_endpoint = "https://fixture.services.ai.azure.com".into();
+        assert!(
+            model_notices(&config, "microsoft::MAI-Transcribe-2-Streaming").is_empty(),
+            "Speech streaming shares the batch resource without a deployment"
+        );
+        config.microsoft.deployment = "fixture-deployment".into();
+        assert!(model_notices(&config, "microsoft::MAI-Transcribe-2-Streaming").is_empty());
+        config.microsoft.streaming_endpoint =
+            "https://fixture.services.ai.azure.com.evil.test".into();
+        assert!(model_notices(&config, "microsoft::MAI-Transcribe-2-Streaming")[0].is_error);
+        for id in [
+            "microsoft/mai-transcribe-2",
+            "microsoft::unknown",
+            "openrouter::microsoft/mai-transcribe-2",
+        ] {
+            assert!(model_notices(&config, id).is_empty());
+        }
     }
 
     #[test]

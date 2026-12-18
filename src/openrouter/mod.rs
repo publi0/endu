@@ -84,6 +84,7 @@ pub struct Config {
     /// OpenRouter-compatible API root.
     pub base_url: String,
     pub transcription: TranscriptionConfig,
+    pub microsoft: crate::providers::MicrosoftConfig,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -124,6 +125,7 @@ impl Default for Config {
             api_key: None,
             base_url: "https://openrouter.ai/api/v1".into(),
             transcription: TranscriptionConfig::default(),
+            microsoft: Default::default(),
         }
     }
 }
@@ -188,6 +190,10 @@ pub fn configured_language() -> String {
 pub fn load_config() -> Result<Config> {
     let path = config_path()?;
     let config = load_config_at(&path)?;
+    config
+        .microsoft
+        .validate()
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     crate::providers::validate_profiles(&config.transcription.model_options)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     crate::providers::apply_runtime(&config);
@@ -203,7 +209,6 @@ pub(crate) fn load_config_at(path: &Path) -> Result<Config> {
 fn load_config_at_unlocked(path: &Path) -> Result<Config> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(drop_retired_models)
             .map(drop_realtime_only_fallbacks)
             .map(keep_one_fallback)
             .wrap_err_with(|| format!("invalid OpenRouter config at {}", path.display())),
@@ -217,20 +222,6 @@ fn load_config_at_unlocked(path: &Path) -> Result<Config> {
         Err(error) => Err(error)
             .wrap_err_with(|| format!("could not read OpenRouter config at {}", path.display())),
     }
-}
-
-/// Older files may name the removed native Microsoft models or carry its
-/// `microsoft` connection block. Serde ignores the block; the models and
-/// their option profiles are dropped so they never reach a request.
-fn drop_retired_models(mut config: Config) -> Config {
-    let transcription = &mut config.transcription;
-    transcription
-        .models
-        .retain(|id| !crate::providers::is_retired_model(id));
-    transcription
-        .model_options
-        .retain(|id, _| !crate::providers::is_retired_model(id));
-    config
 }
 
 /// Realtime-only models cannot answer a finished recording, so older files
@@ -301,6 +292,10 @@ fn config_temporary_path(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn save_config_at(path: &Path, config: &Config) -> Result<()> {
+    config
+        .microsoft
+        .validate()
+        .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     crate::providers::validate_profiles(&config.transcription.model_options)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     let parent = path
@@ -640,23 +635,35 @@ mod tests {
     }
 
     #[test]
-    fn configs_from_microsoft_versions_load_without_its_models() {
-        let dir = temp_dir("retired-microsoft");
+    fn configs_preserve_native_microsoft_models_and_connection_settings() {
+        let dir = temp_dir("native-microsoft");
         let path = dir.join(CONFIG_FILE);
         fs::write(
             &path,
-            br#"{"transcription":{"models":["microsoft::MAI-Transcribe-2","openai/whisper-1","microsoft/mai-transcribe-2"],
+            br#"{"transcription":{"models":["microsoft::MAI-Transcribe-2.5","microsoft/mai-transcribe-2"],
                 "model_options":{"microsoft::MAI-Transcribe-2-Streaming":{"streaming":true}}},
-              "microsoft":{"endpoint":"https://old.cognitiveservices.azure.com","deployment":"old"}}"#,
+              "microsoft":{"endpoint":"https://fixture.cognitiveservices.azure.com","deployment":"fixture-dep"}}"#,
         )
         .unwrap();
         let config = load_config_at(&path).unwrap();
-        // The OpenRouter route with the same vendor stays; only native IDs go.
         assert_eq!(
             config.transcription.models,
-            ["openai/whisper-1", "microsoft/mai-transcribe-2"]
+            [
+                "microsoft::MAI-Transcribe-2.5",
+                "microsoft/mai-transcribe-2"
+            ]
         );
-        assert!(config.transcription.model_options.is_empty());
+        assert!(
+            config
+                .transcription
+                .model_options
+                .contains_key("microsoft::MAI-Transcribe-2-Streaming")
+        );
+        assert_eq!(
+            config.microsoft.endpoint,
+            "https://fixture.cognitiveservices.azure.com"
+        );
+        assert_eq!(config.microsoft.deployment, "fixture-dep");
         let _ = fs::remove_dir_all(dir);
     }
 

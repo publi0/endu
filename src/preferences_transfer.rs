@@ -377,12 +377,7 @@ impl PreferenceBundle {
                 bail!("Model identifiers must be unique and contain no whitespace.");
             }
         }
-        let active_models: Vec<&str> = transcription
-            .models
-            .iter()
-            .map(String::as_str)
-            .filter(|id| !crate::providers::is_retired_model(id))
-            .collect();
+        let active_models: Vec<&str> = transcription.models.iter().map(String::as_str).collect();
         if active_models.is_empty() {
             bail!("Choose at least one supported transcription model.");
         }
@@ -681,15 +676,10 @@ impl TranscriptionPreferences {
     }
 
     fn into_config(self, previous: &TranscriptionConfig) -> TranscriptionConfig {
-        let mut model_options = self
+        let model_options = self
             .model_options
             .unwrap_or_else(|| previous.model_options.clone());
-        model_options.retain(|id, _| !crate::providers::is_retired_model(id));
-        let mut models: Vec<String> = self
-            .models
-            .into_iter()
-            .filter(|id| !crate::providers::is_retired_model(id))
-            .collect();
+        let mut models = self.models;
         let mut slot = 0;
         models.retain(|id| {
             let keep = slot == 0 || !crate::providers::is_realtime_only(id);
@@ -857,6 +847,11 @@ mod tests {
         let config = Config {
             api_key: Some("PRIVATE_KEY_MARKER".into()),
             base_url: "https://private-endpoint.example.test".into(),
+            microsoft: crate::providers::MicrosoftConfig {
+                endpoint: "https://private-resource.cognitiveservices.azure.com".into(),
+                streaming_endpoint: "https://private-resource.services.ai.azure.com".into(),
+                deployment: "private-deployment".into(),
+            },
             ..Config::default()
         };
         let bytes = export_bytes(&source, &config).unwrap();
@@ -864,6 +859,8 @@ mod tests {
         for forbidden in [
             "PRIVATE_KEY_MARKER",
             "private-endpoint",
+            "private-resource",
+            "private-deployment",
             "\"api_key\"",
             "\"base_url\"",
             "\"history_retention\"",
@@ -1176,6 +1173,11 @@ mod tests {
         let original = Config {
             api_key: Some("LOCAL_TEST_KEY".into()),
             base_url: "https://local.example.test/v1".into(),
+            microsoft: crate::providers::MicrosoftConfig {
+                endpoint: "https://local-resource.cognitiveservices.azure.com".into(),
+                streaming_endpoint: "https://local-resource.services.ai.azure.com".into(),
+                deployment: "local-deployment".into(),
+            },
             ..Config::default()
         };
         openrouter::save_config_at(&files.models, &original).unwrap();
@@ -1193,6 +1195,7 @@ mod tests {
         .unwrap();
         assert_eq!(outcome.config.api_key, original.api_key);
         assert_eq!(outcome.config.base_url, original.base_url);
+        assert_eq!(outcome.config.microsoft, original.microsoft);
         assert_eq!(outcome.config.transcription.models, ["fixture/new-model"]);
         assert_eq!(outcome.settings.history_retention, local.history_retention);
         assert_eq!(fs::read_to_string(marker).unwrap(), "existing marker");
@@ -1235,6 +1238,11 @@ mod tests {
         let original = Config {
             api_key: Some("LOCAL_PREVIEW_KEY".into()),
             base_url: "https://preview.example.test/v1".into(),
+            microsoft: crate::providers::MicrosoftConfig {
+                endpoint: "https://local-resource.cognitiveservices.azure.com".into(),
+                streaming_endpoint: "https://local-resource.services.ai.azure.com".into(),
+                deployment: "local-deployment".into(),
+            },
             ..Config::default()
         };
         let mut imported = bundle();
@@ -1249,6 +1257,7 @@ mod tests {
         );
         assert_eq!(outcome.config.api_key, original.api_key);
         assert_eq!(outcome.config.base_url, original.base_url);
+        assert_eq!(outcome.config.microsoft, original.microsoft);
         assert_eq!(outcome.config.transcription.models, ["fixture/preview"]);
         assert_ne!(
             outcome.config.transcription.models,
@@ -1472,10 +1481,10 @@ mod tests {
     }
 
     #[test]
-    fn import_strips_retired_models_and_caps_model_slots() {
+    fn import_keeps_microsoft_models_and_caps_model_slots() {
         let mut config = Config::default();
         config.transcription.models = vec![
-            "microsoft::MAI-Transcribe-2".into(),
+            "microsoft::MAI-Transcribe-2.5".into(),
             "openai/whisper-1".into(),
             "openai/gpt-4o-transcribe".into(),
             "openai/gpt-4o-mini-transcribe".into(),
@@ -1483,29 +1492,20 @@ mod tests {
         config
             .transcription
             .model_options
-            .insert("microsoft::MAI-Transcribe-2".into(), Default::default());
+            .insert("microsoft::MAI-Transcribe-2.5".into(), Default::default());
         let bytes = export_bytes(&settings(), &config).unwrap();
         let imported = decode(&bytes).unwrap();
         let preview = preview_bundle(imported, &settings(), &Config::default()).unwrap();
         assert_eq!(
             preview.config.transcription.models,
-            vec!["openai/whisper-1", "openai/gpt-4o-transcribe"]
+            vec!["microsoft::MAI-Transcribe-2.5", "openai/whisper-1"]
         );
         assert!(
-            !preview
+            preview
                 .config
                 .transcription
                 .model_options
-                .contains_key("microsoft::MAI-Transcribe-2")
+                .contains_key("microsoft::MAI-Transcribe-2.5")
         );
-
-        let mut retired_only = Config::default();
-        retired_only.transcription.models = vec!["microsoft::MAI-Transcribe-2".into()];
-        assert!(export_bytes(&settings(), &retired_only).is_err());
-
-        let mut raw_value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        raw_value["transcription"]["models"] = serde_json::json!(["microsoft::MAI-Transcribe-2"]);
-        let retired_bytes = serde_json::to_vec(&raw_value).unwrap();
-        assert!(decode(&retired_bytes).is_err());
     }
 }

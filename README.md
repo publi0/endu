@@ -222,6 +222,7 @@ A transcrição usa a internet e a sua própria chave de API.
 | **OpenAI** | GPT Transcribe, GPT-4o e Whisper por upload; GPT Live Transcribe por WebSocket. |
 | **Deepgram** | Nova-3 e Nova-2, por upload ou streaming, com keyterms, formatação, pontuação e números. |
 | **ElevenLabs** | Scribe v3 e v2 por upload; Scribe v3 Live e Scribe v2 Realtime por WebSocket, com keyterms e remoção de hesitações. |
+| **Microsoft** | MAI-Transcribe 2.5, MAI-Transcribe 2 (áudio gravado com fraseamento e estilo limpo) e MAI-Transcribe 2 Streaming via recurso Azure Speech compartilhado. |
 | **Grok (xAI)** | Grok Voice Transcribe por upload ou streaming, com keyterms, formatação e hesitações. |
 | **Google** | Gemini Transcribe e Transcribe Live, com a chave do AI Studio, vocabulário e Transcrição inteligente. |
 | **Meta** | Muse Voice Transcribe por upload ou streaming, com palavras-chave e idioma. |
@@ -318,8 +319,9 @@ ditado. IDs sem prefixo são do OpenRouter; provedores diretos usam
 ```
 
 Prefira o Keychain. `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `DEEPGRAM_API_KEY`,
-`ELEVENLABS_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY` e `MODEL_API_KEY` (Meta)
-têm precedência sobre a chave salva do provedor correspondente.
+`ELEVENLABS_API_KEY`, `AZURE_MAI_API_KEY` (Microsoft), `XAI_API_KEY`,
+`GEMINI_API_KEY` e `MODEL_API_KEY` (Meta) têm precedência sobre a chave salva
+do provedor correspondente.
 
 </details>
 
@@ -378,7 +380,7 @@ cada tentativa. Quando o provedor não informa o custo, o Endu estima pelo preç
 de tabela publicado e marca o valor com **≈**.
 
 Os envios de clipes gravados vão em Opus a 24 kbit/s (cerca de um décimo do
-WAV) para Deepgram, ElevenLabs, Grok, Google, OpenAI e a rota
+WAV) para Deepgram, ElevenLabs, Microsoft, Grok, Google, OpenAI e a rota
 `microsoft/mai-transcribe-2` do OpenRouter; as outras rotas do OpenRouter e a
 Meta continuam recebendo WAV. Se o provedor recusar o formato do áudio, a
 mesma tentativa é repetida uma vez em WAV e o Endu passa a mandar WAV para esse

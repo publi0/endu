@@ -9,6 +9,8 @@
 //!   current promotional rate; keyterm prompting is a separate add-on).
 //! - ElevenLabs: https://elevenlabs.io/pricing/api (per hour; keyterm add-on;
 //!   checked on 2026-11-20).
+//! - Microsoft: Azure Speech in Microsoft Foundry ($0.10/h MAI-Transcribe 2 / 2.5
+//!   batch preview; $0.54/h MAI-Transcribe 2 Streaming; checked on 2026-12-18).
 //! - xAI: https://docs.x.ai/developers/models ($0.10/h REST, $0.20/h streaming).
 //! - Google: https://ai.google.dev/gemini-api/docs/pricing (Google's blended
 //!   per-minute estimates for audio input plus text output).
@@ -56,6 +58,8 @@ fn price_per_minute(
         (Provider::ElevenLabs, "scribe_v3_live" | "scribe_v2_realtime") => {
             (0.22 * PER_HOUR, 0.08 * PER_HOUR)
         }
+        (Provider::Microsoft, "MAI-Transcribe-2.5" | "MAI-Transcribe-2") => (0.10 * PER_HOUR, 0.0),
+        (Provider::Microsoft, "MAI-Transcribe-2-Streaming") => (0.54 * PER_HOUR, 0.0),
         (Provider::Grok, "grok-voice-transcribe-2.0") => {
             (if live { 0.20 } else { 0.10 } * PER_HOUR, 0.0)
         }
@@ -158,6 +162,29 @@ mod tests {
         close(
             estimate(scribe_v3_live, RequestMode::Live, billing(3_600_000), 3),
             0.30,
+        );
+        for id in [
+            "microsoft::MAI-Transcribe-2.5",
+            "microsoft::MAI-Transcribe-2",
+        ] {
+            close(
+                estimate(
+                    ModelRef::parse(id),
+                    RequestMode::Recorded,
+                    billing(3_600_000),
+                    5,
+                ),
+                0.10,
+            );
+        }
+        close(
+            estimate(
+                ModelRef::parse("microsoft::MAI-Transcribe-2-Streaming"),
+                RequestMode::Live,
+                billing(3_600_000),
+                0,
+            ),
+            0.54,
         );
     }
 

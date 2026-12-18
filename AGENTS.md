@@ -11,15 +11,16 @@ lock recording, or hold and release; Endu trims silence, sends the clip through
 an ordered chain of speech providers and pastes the transcript.
 
 Panes: Settings, Microphone, Providers, Models, Post-processing, HUD, History,
-Statistics. Providers holds keys, request limits and the API URL (the last two
-in its collapsed Advanced section). Models holds the primary/fallback chain,
-per-model options and shared keywords. Microphone holds device, channel,
-priority, levels, capture mode, silence trimming and audio behaviour while
-dictating. HUD holds indicator position and palettes.
+Statistics. Providers holds keys, request limits, the API URL and the
+Microsoft Azure Speech resource (the last three in its collapsed Advanced
+section). Models holds the primary/fallback chain, per-model options and
+shared keywords. Microphone holds device, channel, priority, levels, capture
+mode, silence trimming and audio behaviour while dictating. HUD holds
+indicator position and palettes.
 
 Deleted on purpose; do not reintroduce them or seams for them: local models,
-voice commands, Voice Action, Modes and OpenCode, meetings, the local API and
-SDK, and the native Microsoft provider.
+voice commands, Voice Action, Modes and OpenCode, meetings, and the local API
+and SDK.
 
 Supported platforms on `main` are macOS (the reference) and Linux (zero-root
 RHEL 9 / EL9 and desktop Linux), sharing the same Rust core and GPUI
@@ -138,8 +139,11 @@ Only modules whose name does not say enough:
 - `provider::model` is a direct model; `vendor/model` always means OpenRouter.
   Never infer native access from the vendor segment. Capabilities are per model
   and transport; unsupported fields never enter a request. Never invent a
-  language for Auto. Saved `microsoft::` IDs are dropped on load and never
-  routed to OpenRouter.
+  language for Auto. Microsoft Azure Speech uses one validated
+  `*.cognitiveservices.azure.com` resource root for batch (`MAI-Transcribe-2.5`
+  and `MAI-Transcribe-2`) and Speech streaming (`MAI-Transcribe-2-Streaming`
+  through a short-lived regional STS token), with optional legacy Foundry
+  Realtime (`*.services.ai.azure.com` + deployment).
 - `openrouter.json` is re-read on every dictation; the chain is the primary
   and at most one fallback (`openrouter::form::MODEL_SLOTS`), and any primary
   error falls back. Only the primary opens a live session; the fallback

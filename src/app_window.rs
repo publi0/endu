@@ -877,9 +877,12 @@ impl AppWindow {
                 cx,
             )
         });
-        let config = openrouter_settings.read(cx).config_snapshot();
+        let mut config = openrouter_settings.read(cx).config_snapshot();
         if preview_mode {
-            // Keep the chain fixture in Providers; no real credential is read.
+            // Keep the chain fixture while sharing local connection fixtures
+            // with Providers; no real endpoint or credential is read.
+            config.microsoft = providers.read(cx).config_snapshot().microsoft;
+            openrouter_settings.update(cx, |view, cx| view.refresh_config(config.clone(), cx));
             providers.update(cx, |view, cx| view.refresh(config.clone(), cx));
         }
         let model_options =
@@ -3675,14 +3678,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn closing_flushes_advanced_drafts_before_export_and_model_sync(cx: &mut gpui::TestAppContext) {
+    fn closing_flushes_microsoft_and_advanced_drafts_before_export_and_model_sync(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (view, cx) = cx.add_window_view(preview_fixture);
+        let endpoint = "https://edited-close.cognitiveservices.azure.com";
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 view.show_providers(cx);
-                // The helper emits the same Changed event as the TextInput control.
+                // Create both drafts without focus changes flushing either first.
+                // Helpers emit the same Changed events as the TextInput controls.
                 view.providers.update(cx, |providers, cx| {
-                    providers.stage_timeout_draft("67", cx);
+                    providers.stage_connection_and_timeout_drafts(endpoint, "67", cx);
                 });
             })
         });
@@ -3690,16 +3697,23 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 let before = view.providers.read(cx).config_snapshot();
+                assert_ne!(before.microsoft.endpoint, endpoint);
                 assert_ne!(before.transcription.attempt_timeout_seconds, 67);
                 // The same synchronous path is used by close, quit and export.
                 view.finish_editing(cx);
                 let saved = view.openrouter_settings.read(cx).config_snapshot();
+                assert_eq!(saved.microsoft.endpoint, endpoint);
                 assert_eq!(saved.transcription.attempt_timeout_seconds, 67);
                 assert_eq!(view.providers.read(cx).config_snapshot(), saved);
                 assert_eq!(view.model_options.read(cx).config_snapshot(), saved);
 
                 let bytes =
                     crate::preferences_transfer::export_bytes(&view.settings, &saved).unwrap();
+                let encoded = std::str::from_utf8(&bytes).unwrap();
+                assert!(
+                    !encoded.contains("edited-close"),
+                    "local endpoints must not travel"
+                );
                 let transferred = crate::preferences_transfer::preview_bundle(
                     crate::preferences_transfer::decode(&bytes).unwrap(),
                     &view.settings,
@@ -3707,6 +3721,7 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(transferred.config.transcription.attempt_timeout_seconds, 67);
+                assert_eq!(transferred.config.microsoft, saved.microsoft);
                 view.show_models(cx);
                 assert_eq!(view.pane, Pane::Models);
             })
@@ -3716,6 +3731,7 @@ mod tests {
         cx.update(|_, cx| {
             let view = view.read(cx);
             let saved = view.openrouter_settings.read(cx).config_snapshot();
+            assert_eq!(saved.microsoft.endpoint, endpoint);
             assert_eq!(saved.transcription.attempt_timeout_seconds, 67);
             assert_eq!(view.providers.read(cx).config_snapshot(), saved);
             assert_eq!(view.model_options.read(cx).config_snapshot(), saved);

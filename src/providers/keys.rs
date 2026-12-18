@@ -52,6 +52,7 @@ pub fn validate_key(provider: Provider, key: &str) -> Result<&str> {
         || !key.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
                 || matches!(byte, b'-' | b'_' | b'.')
+                || (provider == Provider::Microsoft && matches!(byte, b'+' | b'/' | b'='))
                 // Meta Model API keys use LLM|account|secret; these pipes are
                 // data in HTTPS headers/JSON, never shell arguments.
                 || (provider == Provider::Meta && byte == b'|')
@@ -273,6 +274,7 @@ pub(crate) fn authorization(provider: Provider, key: &str) -> (&'static str, Str
     match provider {
         Provider::Deepgram => ("Authorization", format!("Token {key}")),
         Provider::ElevenLabs => ("xi-api-key", key.into()),
+        Provider::Microsoft => ("Ocp-Apim-Subscription-Key", key.into()),
         Provider::Google => ("x-goog-api-key", key.into()),
         Provider::OpenRouter | Provider::OpenAi | Provider::Grok | Provider::Meta => {
             ("Authorization", format!("Bearer {key}"))
@@ -286,6 +288,9 @@ fn check_endpoint(provider: Provider) -> &'static str {
         Provider::Grok => "https://api.x.ai/v1/models",
         Provider::Meta => "https://api.meta.ai/v1/models",
         Provider::Google => "https://generativelanguage.googleapis.com/v1beta/models",
+        Provider::Microsoft => {
+            unreachable!("Azure token checks require a validated resource endpoint")
+        }
         Provider::Deepgram => "https://api.deepgram.com/v1/auth/token",
         Provider::ElevenLabs => "https://api.elevenlabs.io/v1/user",
         Provider::OpenRouter => unreachable!("OpenRouter key checks retain their existing adapter"),
@@ -301,8 +306,20 @@ pub fn check_key(provider: Provider, config: &Config) -> Result<String> {
     }
     retry_unavailable(provider);
     // Resolve and validate destination before looking up any credentials.
-    let endpoint = check_endpoint(provider);
-    openrouter::http::validate_url(endpoint)?;
+    let endpoint = if provider == Provider::Microsoft {
+        if config.microsoft.endpoint.is_empty() {
+            bail!(
+                "{}",
+                t("Enter the Microsoft resource endpoint in Providers to test this key.")
+            );
+        }
+        let mut root = super::microsoft_endpoint(config, false).map_err(|e| eyre!("{e}"))?;
+        root.set_path("/sts/v1.0/issueToken");
+        root.to_string()
+    } else {
+        check_endpoint(provider).into()
+    };
+    openrouter::http::validate_url(&endpoint)?;
     let key = api_key(provider, config)?;
     let agent = ureq::Agent::new_with_config(
         super::http_pool::configure_agent(
@@ -315,7 +332,16 @@ pub fn check_key(provider: Provider, config: &Config) -> Result<String> {
         .build(),
     );
     let (name, value) = authorization(provider, &key);
-    let response = agent.get(endpoint).header(name, value).call();
+    let response = if provider == Provider::Microsoft {
+        // The documented Speech STS exchange checks the key without sending audio.
+        agent
+            .post(&endpoint)
+            .header(name, value)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .send_empty()
+    } else {
+        agent.get(&endpoint).header(name, value).call()
+    };
     let mut response = response.map_err(|_| {
         eyre!(
             "{}",
@@ -336,6 +362,16 @@ pub fn check_key(provider: Provider, config: &Config) -> Result<String> {
         .limit(2 * 1024 * 1024)
         .read_to_vec()
         .map_err(|_| eyre!("{}", t("The key-check response could not be read safely.")))?;
+    if provider == Provider::Microsoft {
+        // Never return or cache the short-lived token from the check.
+        if body.is_empty() {
+            bail!(
+                "{}",
+                t("The provider returned an empty key-check response.")
+            );
+        }
+        return Ok(message);
+    }
     if !serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|body| body.is_object()) {
         bail!(
             "{}",
@@ -476,6 +512,11 @@ mod tests {
             "https://api.meta.ai/v1/models"
         );
         assert_eq!(Provider::Meta.env(), "MODEL_API_KEY");
+        assert_eq!(
+            authorization(Provider::Microsoft, "fixture"),
+            ("Ocp-Apim-Subscription-Key", "fixture".into())
+        );
+        assert_eq!(Provider::Microsoft.env(), "AZURE_MAI_API_KEY");
         assert_eq!(
             authorization(Provider::Google, "fixture"),
             ("x-goog-api-key", "fixture".into())

@@ -50,6 +50,15 @@ pub fn keywords(model: ModelRef<'_>, vocabulary: &Snapshot) -> Vec<String> {
             (50, 4_000, 20, 5)
         }
         Provider::ElevenLabs => (1_000, 128_000, 49, 5),
+        Provider::Microsoft if model.model == "MAI-Transcribe-2" => {
+            (200, 256_000, usize::MAX, usize::MAX)
+        }
+        Provider::Microsoft => (
+            crate::vocabulary::MAX_TERMS,
+            256_000,
+            usize::MAX,
+            usize::MAX,
+        ),
         Provider::Grok => (100, 128_000, 50, usize::MAX),
         Provider::Google => (1_000, 128_000, usize::MAX, usize::MAX),
         // Meta publishes no term cap. Keep Hex's shared dictionary bounds;
@@ -172,6 +181,7 @@ fn accepts_opus(model: ModelRef<'_>) -> bool {
     match model.provider {
         Provider::Deepgram
         | Provider::ElevenLabs
+        | Provider::Microsoft
         | Provider::Grok
         | Provider::Google
         | Provider::OpenAi => true,
@@ -494,6 +504,35 @@ fn request(
             Ok(Request {
                 provider: model.provider,
                 url: "https://api.elevenlabs.io/v1/speech-to-text".into(),
+                content_type,
+                body,
+                keyword_count: terms.len(),
+                opus: audio.is_opus(),
+            })
+        }
+        Provider::Microsoft => {
+            // https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe
+            // Follow the current REST example, including the explicit enhanced-mode switch.
+            let mut definition = json!({"enhancedMode": {
+                "enabled": true,
+                "model": model.model,
+                "modelOptions": {"transcribeStyle": if options.no_verbatim { "clean" } else { "verbatim" }}
+            }});
+            if let Some(locale) = super::bcp47_language(&options.language) {
+                definition["locales"] = json!([locale]);
+            }
+            if !terms.is_empty() {
+                definition["phraseList"] = json!({"phrases": terms});
+            }
+            let mut url = super::microsoft_endpoint(config, false)
+                .map_err(|_| eyre!("Configure a valid Microsoft Speech endpoint in Providers."))?;
+            url.set_path("/speechtotext/transcriptions:transcribe");
+            url.set_query(Some("api-version=2025-10-15"));
+            let (content_type, body) =
+                multipart_audio(&[("definition", definition.to_string())], audio, "audio");
+            Ok(Request {
+                provider: model.provider,
+                url: url.into(),
                 content_type,
                 body,
                 keyword_count: terms.len(),
@@ -1112,6 +1151,7 @@ fn parse(provider: Provider, body: &[u8]) -> Result<(String, Usage)> {
     } else {
         match provider {
             Provider::Deepgram => value.pointer("/results/channels/0/alternatives/0/transcript"),
+            Provider::Microsoft => value.pointer("/combinedPhrases/0/text"),
             Provider::Meta => value.get("transcript"),
             _ => value.get("text"),
         }
@@ -1154,6 +1194,7 @@ fn keywords_rejected(
         Provider::OpenAi if model.model == "gpt-transcribe" => body.contains("keywords"),
         Provider::OpenAi => body.contains("prompt"),
         Provider::Deepgram | Provider::ElevenLabs | Provider::Grok => body.contains("keyterm"),
+        Provider::Microsoft => body.contains("phraselist") || body.contains("phrases"),
         Provider::Google => {
             body.contains("custom_vocabulary")
                 || body.contains("customvocabulary")
@@ -6170,5 +6211,100 @@ mod tests {
         );
         assert!(err_tight.is_err());
         assert_eq!(tight_calls, 1);
+    }
+
+    #[test]
+    fn microsoft_batch_contracts_support_mai_2_and_2_5_with_phrase_list_fallback() {
+        let mut config = config(&["microsoft::MAI-Transcribe-2.5"]);
+        config.transcription.trim_silence = false;
+        config.microsoft.endpoint = "https://fixture.cognitiveservices.azure.com".into();
+        let vocabulary = vocabulary(&["Synthetic Nimbus"]);
+        let hints = HintPlan::default();
+        let options = ModelOptions {
+            language: "pt".into(),
+            no_verbatim: true,
+            prompt: "NOT_SUPPORTED_CONTEXT".into(),
+            ..Default::default()
+        };
+        for model_name in ["MAI-Transcribe-2.5", "MAI-Transcribe-2"] {
+            let id = format!("microsoft::{model_name}");
+            let req = request(
+                &config,
+                ModelRef::parse(&id),
+                &options,
+                Upload::wav(b"WAV_FIXTURE"),
+                &vocabulary,
+                &hints,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                req.url,
+                "https://fixture.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15"
+            );
+            let body = String::from_utf8_lossy(&req.body);
+            let raw_def = body
+                .split("name=\"definition\"\r\n\r\n")
+                .nth(1)
+                .unwrap()
+                .split("\r\n")
+                .next()
+                .unwrap();
+            let def: Value = serde_json::from_str(raw_def).unwrap();
+            assert_eq!(def["enhancedMode"]["enabled"], true);
+            assert_eq!(def["enhancedMode"]["model"], model_name);
+            assert_eq!(
+                def["enhancedMode"]["modelOptions"]["transcribeStyle"],
+                "clean"
+            );
+            assert_eq!(def["locales"], json!(["pt-BR"]));
+            assert_eq!(def["phraseList"]["phrases"], json!(["Synthetic Nimbus"]));
+            assert!(body.contains("name=\"audio\"; filename=\"clip.wav\""));
+            assert!(!body.contains("NOT_SUPPORTED_CONTEXT"));
+            assert_eq!(req.keyword_count, 1);
+        }
+        assert_eq!(
+            parse(
+                Provider::Microsoft,
+                br#"{"combinedPhrases":[{"text":" hello "}]}"#
+            )
+            .unwrap()
+            .0,
+            "hello"
+        );
+        assert!(
+            parse(
+                Provider::Microsoft,
+                br#"{"combinedPhrases":[{"text":" "}]}"#
+            )
+            .is_err()
+        );
+        // Phrase list rejection retries once without hints before falling back.
+        let speech = vec![0.1f32; 8_000];
+        let mut calls = Vec::new();
+        let result = transcribe_configured(
+            &speech,
+            &vocabulary,
+            None,
+            &config,
+            &mut |req, _| {
+                calls.push((req.provider, req.keyword_count));
+                let resp = match req.provider {
+                    Provider::Microsoft if req.keyword_count > 0 => {
+                        response(422, "phraseList unsupported", None)
+                    }
+                    Provider::Microsoft => {
+                        response(200, r#"{"combinedPhrases":[{"text":"ok from mai"}]}"#, None)
+                    }
+                    _ => panic!("unexpected fallback"),
+                };
+                (Ok(resp), Duration::from_millis(10))
+            },
+            &mut |_, _, _, _| panic!("unexpected realtime"),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(result.text, "ok from mai");
+        assert_eq!(calls, [(Provider::Microsoft, 1), (Provider::Microsoft, 0)]);
     }
 }

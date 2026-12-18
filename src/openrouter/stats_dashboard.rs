@@ -36,16 +36,6 @@ pub struct ComparisonRow {
     pub metrics: RequestTotals,
 }
 
-/// Requests recorded for the removed native Microsoft provider keep their own
-/// row; parsing their IDs today would wrongly attribute them to OpenRouter.
-fn retired_provider_label() -> &'static str {
-    crate::i18n::t("Microsoft (removed)")
-}
-
-fn retired(id: &str) -> bool {
-    crate::providers::is_retired_model(id)
-}
-
 fn selected_mode(requests: &ModelRequests, mode: Mode) -> RequestTotals {
     match mode {
         Mode::All => requests.combined(),
@@ -62,7 +52,6 @@ pub fn observed_providers(totals: &Totals) -> Vec<Provider> {
         .chain(totals.models.keys())
         .chain(totals.model_latency.keys())
         .chain(totals.errors.values().flat_map(|models| models.keys()))
-        .filter(|id| !retired(id))
         .map(|id| ModelRef::parse(id).provider)
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -72,11 +61,7 @@ pub fn observed_providers(totals: &Totals) -> Vec<Provider> {
 pub fn combined_requests(totals: &Totals, mode: Mode, provider: Option<Provider>) -> RequestTotals {
     let mut combined = RequestTotals::default();
     for (id, requests) in &totals.details.requests {
-        let matches = match provider {
-            None => true,
-            Some(provider) => !retired(id) && ModelRef::parse(id).provider == provider,
-        };
-        if matches {
+        if provider.is_none_or(|provider| ModelRef::parse(id).provider == provider) {
             combined.merge(&selected_mode(requests, mode));
         }
     }
@@ -93,35 +78,11 @@ pub fn comparison_rows(
     let mut rows = BTreeMap::<String, ComparisonRow>::new();
     for (id, requests) in &totals.details.requests {
         let model = ModelRef::parse(id);
-        let is_retired = retired(id);
-        if provider.is_some_and(|provider| is_retired || model.provider != provider) {
+        if provider.is_some_and(|provider| model.provider != provider) {
             continue;
         }
         let metrics = selected_mode(requests, mode);
         if metrics.attempts == 0 {
-            continue;
-        }
-        if is_retired {
-            let retired_label = retired_provider_label();
-            let (key, label) = match group {
-                Group::Provider => ("microsoft".to_owned(), retired_label.to_owned()),
-                Group::Model => (
-                    id.clone(),
-                    format!(
-                        "{retired_label} · {}",
-                        id.strip_prefix("microsoft::").unwrap_or(id)
-                    ),
-                ),
-            };
-            rows.entry(key.clone())
-                .or_insert_with(|| ComparisonRow {
-                    id: key,
-                    label,
-                    provider: None,
-                    metrics: RequestTotals::default(),
-                })
-                .metrics
-                .merge(&metrics);
             continue;
         }
         let key = match group {
@@ -241,11 +202,11 @@ mod tests {
                 .attempts,
             4
         );
-        let removed = rows.iter().find(|row| row.id == "microsoft").unwrap();
-        assert_eq!(removed.metrics.attempts, 3);
-        assert_eq!(removed.label, "Microsoft (removed)");
-        assert_eq!(removed.provider, None);
-        // The OpenRouter row counts only its own route, never the removed IDs.
+        let microsoft = rows.iter().find(|row| row.id == "microsoft").unwrap();
+        assert_eq!(microsoft.metrics.attempts, 3);
+        assert_eq!(microsoft.label, "Microsoft");
+        assert_eq!(microsoft.provider, Some(Provider::Microsoft));
+        // The OpenRouter row counts only its own route, never the native Microsoft IDs.
         assert_eq!(
             combined_requests(&totals, Mode::All, Some(Provider::OpenRouter)).attempts,
             4

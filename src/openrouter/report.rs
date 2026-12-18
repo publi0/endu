@@ -501,10 +501,6 @@ fn model_name(provider: &str, model: &str) -> String {
 }
 
 fn provider_label(id: &str) -> String {
-    if id == "microsoft" {
-        // Older History entries name the removed native Microsoft provider.
-        return "Microsoft (removed)".into();
-    }
     crate::providers::Provider::ALL
         .into_iter()
         .find(|provider| provider.id() == id)

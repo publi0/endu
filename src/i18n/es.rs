@@ -1630,7 +1630,60 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Key rejected (HTTP 401/403)",
         "Clave rechazada (HTTP 401/403)",
     ),
-    ("Microsoft (removed)", "Microsoft (eliminado)"),
+    (
+        "Check the Microsoft Realtime endpoint and deployment in Providers → Advanced → Microsoft.",
+        "Verifica el endpoint Realtime y el deployment de Microsoft en Proveedores → Avanzado → Microsoft.",
+    ),
+    (
+        "Check the Microsoft resource endpoint in Providers → Advanced → Microsoft.",
+        "Verifica el endpoint del recurso de Microsoft en Proveedores → Avanzado → Microsoft.",
+    ),
+    ("Deployment", "Deployment"),
+    ("Deployment name", "Nombre del deployment"),
+    (
+        "Enter an HTTPS Azure resource root ending in {suffix} in Providers.",
+        "Ingresa una raíz HTTPS de recurso de Azure terminada en {suffix} en Proveedores.",
+    ),
+    (
+        "Enter the Microsoft resource endpoint in Providers to test this key.",
+        "Ingresa el endpoint del recurso de Microsoft en Proveedores para probar esta clave.",
+    ),
+    ("Foundry Realtime endpoint", "Endpoint Foundry Realtime"),
+    ("Microsoft Azure Speech", "Microsoft Azure Speech"),
+    ("Microsoft deployment", "Deployment de Microsoft"),
+    (
+        "Microsoft resource endpoint",
+        "Endpoint del recurso de Microsoft",
+    ),
+    (
+        "Microsoft streaming endpoint",
+        "Endpoint de streaming de Microsoft",
+    ),
+    (
+        "One Azure resource and key for recorded audio and streaming",
+        "Un solo recurso y clave de Azure para audio grabado y streaming",
+    ),
+    (
+        "Optional Foundry Realtime deployment; leave empty to use Speech streaming",
+        "Deployment opcional de Foundry Realtime; déjalo vacío para usar Speech streaming",
+    ),
+    (
+        "Request limits, API URL and Microsoft resource",
+        "Límites de solicitud, URL de la API y recurso de Microsoft",
+    ),
+    ("Resource endpoint", "Endpoint del recurso"),
+    (
+        "The provider returned an empty key-check response.",
+        "El proveedor devolvió una respuesta vacía al comprobar la clave.",
+    ),
+    (
+        "Use the Azure deployment name (letters, numbers, hyphens, underscores or dots).",
+        "Usa el nombre del deployment de Azure (letras, números, guiones, guiones bajos o puntos).",
+    ),
+    (
+        "Used by your existing deployment; clear Deployment to use the shared resource",
+        "Usado por tu deployment actual; limpia Deployment para usar el recurso compartido",
+    ),
     (
         "Name {index} must be a short name or phrase, without control characters, URLs or paths.",
         "El nombre {index} debe ser un nombre corto o frase, sin caracteres de control, URLs ni rutas.",
