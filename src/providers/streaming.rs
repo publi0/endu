@@ -1829,8 +1829,43 @@ impl Write for SocketIo {
     }
 }
 
-struct Connection {
-    socket: WebSocket<MaybeTlsStream<SocketIo>>,
+trait StreamTransport {
+    fn send_message(&mut self, message: Message) -> std::result::Result<(), tungstenite::Error>;
+    fn read_message(&mut self) -> std::result::Result<Message, tungstenite::Error>;
+    fn set_deadline(&mut self, deadline: Instant);
+    fn set_nonblocking(&mut self, nonblocking: bool) -> Result<()>;
+}
+
+struct WebSocketTransport(WebSocket<MaybeTlsStream<SocketIo>>);
+
+impl StreamTransport for WebSocketTransport {
+    fn send_message(&mut self, message: Message) -> std::result::Result<(), tungstenite::Error> {
+        self.0.send(message)
+    }
+    fn read_message(&mut self) -> std::result::Result<Message, tungstenite::Error> {
+        self.0.read()
+    }
+    fn set_deadline(&mut self, deadline: Instant) {
+        match self.0.get_mut() {
+            MaybeTlsStream::Plain(stream) => stream.deadline = deadline,
+            MaybeTlsStream::Rustls(stream) => stream.sock.deadline = deadline,
+            _ => {}
+        }
+    }
+    fn set_nonblocking(&mut self, nonblocking: bool) -> Result<()> {
+        let stream = match self.0.get_mut() {
+            MaybeTlsStream::Plain(stream) => stream,
+            MaybeTlsStream::Rustls(stream) => &mut stream.sock,
+            _ => return Ok(()),
+        };
+        stream
+            .set_nonblocking(nonblocking)
+            .map_err(|_| failure("Streaming socket configuration failed."))
+    }
+}
+
+struct Connection<T: StreamTransport> {
+    transport: T,
     protocol: Protocol,
     speech: Option<super::microsoft_speech::SpeechProtocol>,
     encoder: PcmEncoder,
@@ -1848,7 +1883,7 @@ struct Connection {
     planned_commit: Option<bool>,
     control: Arc<SessionControl>,
 }
-impl Connection {
+impl Connection<WebSocketTransport> {
     fn open(
         config: &Config,
         id: &str,
@@ -2027,8 +2062,8 @@ impl Connection {
             _ => return Err(failure("Unsupported streaming transport.")),
         };
         stream.read_interval = POLL;
-        let mut connection = Self {
-            socket,
+        let mut connection = Connection {
+            transport: WebSocketTransport(socket),
             protocol: Protocol::new(model.provider),
             speech,
             encoder: PcmEncoder::new(model.provider == Provider::OpenAi)?,
@@ -2080,12 +2115,15 @@ impl Connection {
         }
         Ok(connection)
     }
+}
+
+impl<T: StreamTransport> Connection<T> {
     fn json(&mut self, value: Value) -> Result<()> {
         self.wire(Message::Text(value.to_string().into()))
     }
     fn wire(&mut self, message: Message) -> Result<()> {
-        self.socket
-            .send(message)
+        self.transport
+            .send_message(message)
             .map_err(|error| websocket_failure("Streaming write failed.", &error))?;
         self.last_send = Instant::now();
         Ok(())
@@ -2102,22 +2140,11 @@ impl Connection {
         Ok(())
     }
     fn set_socket_mode(&mut self, deadline: Instant, nonblocking: bool) -> Result<()> {
-        let stream = match self.socket.get_mut() {
-            MaybeTlsStream::Plain(stream) => stream,
-            MaybeTlsStream::Rustls(stream) => &mut stream.sock,
-            _ => return Ok(()),
-        };
-        stream.deadline = deadline;
-        stream
-            .set_nonblocking(nonblocking)
-            .map_err(|_| failure("Streaming socket configuration failed."))
+        self.transport.set_deadline(deadline);
+        self.transport.set_nonblocking(nonblocking)
     }
     fn set_deadline(&mut self, deadline: Instant) {
-        match self.socket.get_mut() {
-            MaybeTlsStream::Plain(stream) => stream.deadline = deadline,
-            MaybeTlsStream::Rustls(stream) => stream.sock.deadline = deadline,
-            _ => {}
-        }
+        self.transport.set_deadline(deadline);
     }
     fn audio(&mut self, samples: &[f32], deadline: Instant) -> Result<()> {
         self.set_deadline(deadline);
@@ -2181,7 +2208,7 @@ impl Connection {
             }
             Provider::Google => self.json(json!({"realtimeInput":{"audio":{"data":crate::openrouter::transcribe::encode_base64(&pcm),"mimeType":"audio/pcm;rate=16000"}}})),
             Provider::Deepgram | Provider::Grok | Provider::Meta => {
-                self.socket.send(Message::Binary(pcm.into())).map_err(|error| websocket_failure("Streaming write failed.", &error))?;
+                self.transport.send_message(Message::Binary(pcm.into())).map_err(|error| websocket_failure("Streaming write failed.", &error))?;
                 self.last_send = Instant::now();
                 Ok(())
             }
@@ -2260,7 +2287,7 @@ impl Connection {
         Ok(())
     }
     fn read_one_frame(&mut self) -> Result<bool> {
-        let (had_frame, result) = match self.socket.read() {
+        let (had_frame, result) = match self.transport.read_message() {
             Ok(Message::Text(text)) => {
                 if let Some(speech) = &mut self.speech {
                     (true, speech.event(&text).map_err(failure))
@@ -2597,6 +2624,332 @@ impl PcmEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use tungstenite::protocol::frame::CloseFrame;
+    use tungstenite::protocol::frame::coding::CloseCode;
+
+    /// Deterministic WebSocket message source for connection-level tests. It
+    /// exercises the same poll/read/complete path as a real socket without
+    /// network I/O.
+    enum FakeRead {
+        Text(String),
+        Binary(Vec<u8>),
+        Close(Option<u16>),
+        ConnectionClosed,
+        WouldBlock,
+        Io(io::ErrorKind),
+    }
+
+    struct FakeTransport {
+        reads: VecDeque<FakeRead>,
+        sent: Vec<Message>,
+    }
+
+    impl FakeTransport {
+        fn new(reads: Vec<FakeRead>) -> Self {
+            Self {
+                reads: reads.into(),
+                sent: Vec::new(),
+            }
+        }
+    }
+
+    impl StreamTransport for FakeTransport {
+        fn send_message(
+            &mut self,
+            message: Message,
+        ) -> std::result::Result<(), tungstenite::Error> {
+            self.sent.push(message);
+            Ok(())
+        }
+        fn read_message(&mut self) -> std::result::Result<Message, tungstenite::Error> {
+            match self.reads.pop_front().unwrap_or(FakeRead::WouldBlock) {
+                FakeRead::Text(text) => Ok(Message::Text(text.into())),
+                FakeRead::Binary(bytes) => Ok(Message::Binary(bytes.into())),
+                FakeRead::Close(code) => Ok(Message::Close(code.map(|code| CloseFrame {
+                    code: CloseCode::from(code),
+                    reason: "".into(),
+                }))),
+                FakeRead::ConnectionClosed => Err(tungstenite::Error::ConnectionClosed),
+                FakeRead::WouldBlock => Err(tungstenite::Error::Io(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "fixture nonblocking",
+                ))),
+                FakeRead::Io(kind) => {
+                    Err(tungstenite::Error::Io(io::Error::new(kind, "fixture io")))
+                }
+            }
+        }
+        fn set_deadline(&mut self, _: Instant) {}
+        fn set_nonblocking(&mut self, _: bool) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn fixture_connection(provider: Provider, reads: Vec<FakeRead>) -> Connection<FakeTransport> {
+        Connection {
+            transport: FakeTransport::new(reads),
+            protocol: Protocol::new(provider),
+            speech: None,
+            encoder: PcmEncoder::new(false).unwrap(),
+            model: "fixture".into(),
+            keyword_count: 0,
+            last_send: Instant::now(),
+            completed: None,
+            wire_frames: 0,
+            sent_samples: Arc::new(AtomicUsize::new(0)),
+            pending_setup: None,
+            activity_started: false,
+            pacing_started: None,
+            planned_commit: None,
+            control: SessionControl::new(None, None),
+        }
+    }
+
+    fn text(value: serde_json::Value) -> FakeRead {
+        FakeRead::Text(value.to_string())
+    }
+
+    /// A terminal transcript for each provider followed by the provider's
+    /// normal close, all available in one buffered read cycle.
+    fn terminal_then_close(provider: Provider) -> (Connection<FakeTransport>, &'static str) {
+        let mut connection = fixture_connection(provider, Vec::new());
+        let reads = match provider {
+            Provider::Deepgram => {
+                connection.protocol.finishing = true;
+                vec![
+                    text(
+                        json!({"type":"Results","is_final":true,"start":0.0,"duration":1.0,"channel":{"alternatives":[{"transcript":"Hello"}]}}),
+                    ),
+                    text(json!({"type":"Metadata"})),
+                    FakeRead::Close(Some(1000)),
+                ]
+            }
+            Provider::OpenAi => {
+                connection.protocol.ready = true;
+                connection.protocol.finishing = true;
+                vec![
+                    text(json!({"type":"input_audio_buffer.committed","item_id":"item"})),
+                    text(
+                        json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"item","transcript":"Hello"}),
+                    ),
+                    FakeRead::Close(Some(1000)),
+                ]
+            }
+            Provider::ElevenLabs => {
+                connection.protocol.ready = true;
+                connection.protocol.finishing = true;
+                vec![
+                    text(json!({"message_type":"session_started"})),
+                    text(json!({"message_type":"committed_transcript","text":"Hello"})),
+                    FakeRead::Close(Some(1000)),
+                ]
+            }
+            Provider::Microsoft => {
+                connection.protocol.created = true;
+                connection.protocol.setup_sent = true;
+                connection.protocol.ready = true;
+                connection.protocol.finishing = true;
+                vec![
+                    text(json!({"type":"session.created"})),
+                    text(json!({"type":"session.updated"})),
+                    text(
+                        json!({"type":"conversation.item.input_audio_transcription.completed","transcript":"Hello"}),
+                    ),
+                    FakeRead::Close(Some(1000)),
+                ]
+            }
+            Provider::Grok => {
+                connection.protocol.finishing = true;
+                vec![
+                    text(json!({"type":"transcript.created"})),
+                    text(json!({"type":"transcript.done","text":"Hello"})),
+                    FakeRead::Close(Some(1000)),
+                ]
+            }
+            Provider::Google => {
+                connection.protocol.finishing = true;
+                vec![
+                    text(json!({"setupComplete":{}})),
+                    text(
+                        json!({"serverContent":{"inputTranscription":{"text":"Hello"},"generationComplete":true}}),
+                    ),
+                    FakeRead::Close(Some(1000)),
+                ]
+            }
+            Provider::Meta => {
+                connection.protocol.ready = true;
+                connection.protocol.finishing = true;
+                vec![
+                    text(json!({"type":"transcript","final":true,"transcript":"Hello"})),
+                    FakeRead::Close(Some(1000)),
+                ]
+            }
+            Provider::OpenRouter => panic!("OpenRouter is not a streaming provider"),
+        };
+        connection.transport.reads = reads.into();
+        (connection, "Hello")
+    }
+
+    #[test]
+    fn every_streaming_provider_keeps_its_terminal_result_before_same_cycle_close() {
+        for provider in [
+            Provider::Deepgram,
+            Provider::OpenAi,
+            Provider::ElevenLabs,
+            Provider::Microsoft,
+            Provider::Grok,
+            Provider::Google,
+            Provider::Meta,
+        ] {
+            let (mut connection, expected) = terminal_then_close(provider);
+            let control = connection.control.clone();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            connection
+                .poll_nonblocking(deadline, &control)
+                .unwrap_or_else(|error| panic!("{provider:?}: {error:#}"));
+            assert_eq!(
+                connection.completed.as_deref(),
+                Some(expected),
+                "{provider:?} must keep its terminal result"
+            );
+        }
+    }
+
+    #[test]
+    fn deepgram_terminal_then_close_in_separate_reads_and_split_finish_keep_result() {
+        let mut connection = fixture_connection(
+            Provider::Deepgram,
+            vec![text(
+                json!({"type":"Results","is_final":true,"start":0.0,"duration":1.0,"channel":{"alternatives":[{"transcript":"Hello"}]}}),
+            )],
+        );
+        connection.protocol.finishing = true;
+        let control = connection.control.clone();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        connection.poll_nonblocking(deadline, &control).unwrap();
+        assert_eq!(connection.completed, None);
+        // A second poll delivers Metadata and then a Close in the same batch.
+        connection.transport.reads = vec![
+            text(json!({"type":"Metadata"})),
+            FakeRead::Close(Some(1000)),
+        ]
+        .into();
+        connection.poll_nonblocking(deadline, &control).unwrap();
+        assert_eq!(connection.completed.as_deref(), Some("Hello"));
+        assert_eq!(
+            connection.transport.reads.len(),
+            1,
+            "draining must stop as soon as the terminal result is complete"
+        );
+    }
+
+    #[test]
+    fn trailing_close_or_closed_socket_after_completed_is_harmless() {
+        for (reads, expected_error) in [
+            (vec![FakeRead::Close(Some(1000))], false),
+            (vec![FakeRead::Close(None)], false),
+            (vec![FakeRead::Close(Some(1011))], false),
+            (vec![FakeRead::ConnectionClosed], false),
+            (vec![FakeRead::WouldBlock], false),
+        ] {
+            let mut connection = fixture_connection(Provider::Deepgram, reads);
+            connection.completed = Some("Hello".into());
+            let result = connection.read_one_frame();
+            assert_eq!(
+                result.is_err(),
+                expected_error,
+                "completed result must survive trailing transport end"
+            );
+            assert_eq!(connection.completed.as_deref(), Some("Hello"));
+        }
+    }
+
+    #[test]
+    fn terminal_close_matrix_covers_every_native_streaming_provider() {
+        use std::collections::BTreeSet;
+        let catalog: BTreeSet<Provider> = super::super::native_models()
+            .iter()
+            .filter(|model| model.capabilities.streaming)
+            .map(|model| model.provider)
+            .collect();
+        let covered: BTreeSet<Provider> = [
+            Provider::Deepgram,
+            Provider::OpenAi,
+            Provider::ElevenLabs,
+            Provider::Microsoft,
+            Provider::Grok,
+            Provider::Google,
+            Provider::Meta,
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            catalog, covered,
+            "a new streaming provider must be added to the terminal/close matrix"
+        );
+        assert!(!covered.contains(&Provider::OpenRouter));
+    }
+
+    #[test]
+    fn google_binary_frames_and_transport_io_errors_use_the_same_connection_path() {
+        let mut google = fixture_connection(
+            Provider::Google,
+            vec![
+                FakeRead::Binary(br#"{"setupComplete":{}}"#.to_vec()),
+                FakeRead::Binary(
+                    br#"{"serverContent":{"inputTranscription":{"text":"Hello"},"generationComplete":true}}"#
+                        .to_vec(),
+                ),
+                FakeRead::Close(Some(1000)),
+            ],
+        );
+        google.protocol.finishing = true;
+        let control = google.control.clone();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        google.poll_nonblocking(deadline, &control).unwrap();
+        assert_eq!(google.completed.as_deref(), Some("Hello"));
+
+        let mut reset = fixture_connection(
+            Provider::Deepgram,
+            vec![FakeRead::Io(io::ErrorKind::ConnectionReset)],
+        );
+        let error = reset.read_one_frame().unwrap_err();
+        assert!(error.to_string().contains("Streaming read failed"));
+    }
+
+    #[test]
+    fn close_without_terminal_confirmation_still_fails() {
+        let mut connection =
+            fixture_connection(Provider::Deepgram, vec![FakeRead::Close(Some(1000))]);
+        let error = connection.read_one_frame().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("closed without its terminal confirmation")
+        );
+        let mut abnormal =
+            fixture_connection(Provider::Deepgram, vec![FakeRead::Close(Some(1011))]);
+        let error = abnormal.read_one_frame().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("closed the connection with an error")
+        );
+        let mut closed = fixture_connection(Provider::Deepgram, vec![FakeRead::ConnectionClosed]);
+        assert!(closed.read_one_frame().is_err());
+    }
+
+    #[test]
+    fn complete_returns_terminal_result_even_when_metadata_and_close_are_buffered() {
+        let (mut connection, expected) = terminal_then_close(Provider::Deepgram);
+        let control = connection.control.clone();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        // `complete` calls `poll`: the first frame is Results, then it drains
+        // Metadata and Close together. This isolates the exact production path.
+        let result = connection.complete(deadline, &control).unwrap();
+        assert_eq!(result, expected);
+    }
 
     #[test]
     fn meta_authenticates_only_in_its_handshake_and_preserves_pcm16_contract() {

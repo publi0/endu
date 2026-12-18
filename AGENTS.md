@@ -153,7 +153,11 @@ Only modules whose name does not say enough:
   Live-only models remain primary-only in the configured fallback chain.
 - A live transcript completes only on the provider's explicit terminal
   acknowledgement after Finish. Never promote an interim segment, a segment
-  commit or a socket close to a result, and never paste partial text. Live PCM
+  commit or a socket close to a result, and never paste partial text. Every
+  provider's terminal acknowledgement must be exercised through the
+  connection frame loop (fake transport, not only `Protocol::event`) with the
+  trailing normal `Close(1000)` or closed socket arriving in the same buffered
+  read cycle. Live PCM
   comes from the authoritative Recording prefix, never the HUD meter. Queue
   gaps, overshoot past the sealed clip end (release edge plus the deliberate
   tail), disconnects and uncertain writes invalidate the whole live transcript;
