@@ -1845,4 +1845,8 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Live streaming failed the last network check; recorded audio will be used.",
         "A transcrição ao vivo falhou na última verificação de rede; o áudio gravado será usado.",
     ),
+    (
+        "Tests every provider with a saved key using the bundled synthetic clip (about two seconds of audio). Results stay on this computer until you check again or an endpoint changes, and never change your models.",
+        "Testa todos os provedores com chave salva usando o áudio sintético incluído (cerca de dois segundos). Os resultados ficam neste computador até você verificar novamente ou um endpoint mudar, e nunca alteram seus modelos.",
+    ),
 ];

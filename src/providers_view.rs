@@ -624,7 +624,7 @@ impl ProvidersView {
         let check_row = div()
             .child(settings_row(
                 t("Endpoint checks"),
-                t("Tests every provider with a saved key using the bundled synthetic clip (about two seconds of audio). Results stay on this computer, expire automatically and never change your models."),
+                t("Tests every provider with a saved key using the bundled synthetic clip (about two seconds of audio). Results stay on this computer until you check again or an endpoint changes, and never change your models."),
                 check_control,
             ))
             .children(row_error(&self.check_error));

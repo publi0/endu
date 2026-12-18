@@ -3,8 +3,8 @@
 //! Checks use only the bundled synthetic clip (with neutral model options, no
 //! user prompt or vocabulary), never a user recording, and store safe outcome
 //! categories (never keys, bodies or URLs). Results are private to this
-//! machine, expire after a bounded time, are tied to the endpoint
-//! configuration, and are not part of preferences export/import.
+//! machine, stay until the user checks again or the endpoint configuration
+//! changes, and are not part of preferences export/import.
 
 use crate::i18n::t;
 use crate::openrouter::Config;
@@ -22,8 +22,6 @@ pub const CHECKS_FILE: &str = "provider_network.json";
 const VERSION: u32 = 1;
 const MAX_FILE_BYTES: u64 = 128 * 1024;
 const MAX_CHECKS: usize = 64;
-/// Older checks no longer steer routing or display as current.
-const CHECK_TTL_MS: u64 = 12 * 60 * 60 * 1_000;
 /// Bound one on-demand run across all configured providers.
 const TOTAL_CHECK_BUDGET: Duration = Duration::from_secs(60);
 
@@ -141,11 +139,9 @@ impl NetworkChecks {
     }
 
     pub fn get(&self, provider: Provider, transport: Transport) -> Option<&EndpointCheck> {
-        self.checks.iter().find(|check| {
-            check.provider == provider
-                && check.transport == transport
-                && is_fresh(check.checked_at_ms)
-        })
+        self.checks
+            .iter()
+            .find(|check| check.provider == provider && check.transport == transport)
     }
 
     pub fn outcome(&self, provider: Provider, transport: Transport) -> Option<CheckOutcome> {
@@ -153,8 +149,8 @@ impl NetworkChecks {
     }
 
     /// Only a network/proxy block steers transport selection. Auth errors,
-    /// transient outages and unknown/expired checks stay visible in Providers
-    /// but never disable the normal path indefinitely.
+    /// transient outages and missing checks stay visible in Providers but
+    /// never disable the normal path indefinitely.
     pub fn blocked(&self, provider: Provider, transport: Transport) -> bool {
         self.outcome(provider, transport) == Some(CheckOutcome::Blocked)
     }
@@ -285,10 +281,6 @@ fn valid_check(check: &EndpointCheck) -> bool {
     check.model.len() <= 200
         && !check.model.chars().any(char::is_control)
         && check.latency_ms <= 10 * 60 * 1_000
-}
-
-fn is_fresh(checked_at_ms: u64) -> bool {
-    now_ms().saturating_sub(checked_at_ms) <= CHECK_TTL_MS
 }
 
 /// Fingerprint of the endpoint configuration only (never credentials), so a
@@ -786,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_unknown_and_expired_check_files_never_steer_routing() {
+    fn corrupt_unknown_files_are_ignored_and_old_checks_remain_until_rechecked() {
         let folder = std::env::temp_dir().join(format!(
             "endu-network-corrupt-{}-{}-{}",
             std::process::id(),
@@ -812,12 +804,15 @@ mod tests {
             model: "x".into(),
             outcome: CheckOutcome::Blocked,
             latency_ms: 1,
-            checked_at_ms: now_ms().saturating_sub(CHECK_TTL_MS + 1_000),
+            checked_at_ms: 1,
         });
         old.save_at(&path).unwrap();
         let loaded = NetworkChecks::load_at(&path);
-        assert!(!loaded.blocked(Provider::OpenAi, Transport::Batch));
-        assert!(!loaded.failed(Provider::OpenAi, Transport::Batch));
+        assert!(
+            loaded.blocked(Provider::OpenAi, Transport::Batch),
+            "checks stay in effect until explicitly rechecked or the endpoint changes"
+        );
+        assert!(loaded.failed(Provider::OpenAi, Transport::Batch));
         let _ = std::fs::remove_dir_all(folder);
     }
 

@@ -173,14 +173,14 @@ Only modules whose name does not say enough:
 - Endpoint network checks run on demand from Providers with the bundled
   synthetic clip and neutral model options (never a user prompt, vocabulary or
   recording), store safe outcome categories privately (never exported or
-  logged with bodies), expire after 12 hours, are tied to the endpoint
-  configuration and never change saved model selections. With
-  `corporate_network_retry` enabled, only a fresh `Blocked` result steers
+  logged with bodies), remain in effect until rechecked or until the endpoint
+  configuration changes, and never change saved model selections. With
+  `corporate_network_retry` enabled, only a stored `Blocked` result steers
   transport choice: blocked recorded audio uses live/streaming (after a failed
   live capture, the completed WebSocket counts as the one retry), blocked live
   skips opening live capture, and streaming-only models retry only with a
-  verified streaming check. Auth/transient failures, expired or unknown checks
-  keep the normal path.
+  verified streaming check. Auth/transient failures and unknown checks keep
+  the normal path.
 
 ### Output, History and recovery
 
