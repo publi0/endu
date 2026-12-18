@@ -154,27 +154,86 @@ pub fn provider_label(id: &str) -> &'static str {
     crate::providers::ModelRef::parse(id).provider.label()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CapabilityBadge {
+    pub symbol: &'static str,
+    pub label: &'static str,
+    pub transport: Option<crate::providers::network_check::Transport>,
+    pub blocked: bool,
+}
+
 /// SF Symbol and short text; render each pair without shrinking or ellipsis.
 pub fn capability_badges(id: &str, verified_keywords: bool) -> Vec<(&'static str, &'static str)> {
-    let caps = crate::providers::ModelRef::parse(id).capabilities();
+    capability_badges_with_checks(
+        id,
+        verified_keywords,
+        &crate::providers::network_check::NetworkChecks::default(),
+    )
+    .into_iter()
+    .map(|badge| (badge.symbol, badge.label))
+    .collect()
+}
+
+/// Capability badges annotated with the last endpoint check for the model's
+/// provider/transport. The labels stay unchanged; blocked transports let the
+/// UI dim or mark just that badge.
+pub fn capability_badges_with_checks(
+    id: &str,
+    verified_keywords: bool,
+    checks: &crate::providers::network_check::NetworkChecks,
+) -> Vec<CapabilityBadge> {
+    use crate::providers::network_check::Transport;
+    let model = crate::providers::ModelRef::parse(id);
+    let caps = model.capabilities();
+    let blocked = |transport: Transport| checks.blocked(model.provider, transport);
     let mut labels = Vec::new();
     if caps.batch {
-        labels.push(("doc", "Recorded"));
+        labels.push(CapabilityBadge {
+            symbol: "doc",
+            label: "Recorded",
+            transport: Some(Transport::Batch),
+            blocked: blocked(Transport::Batch),
+        });
     }
     if caps.streaming {
-        labels.push(("bolt.fill", "Live"));
+        labels.push(CapabilityBadge {
+            symbol: "bolt.fill",
+            label: "Live",
+            transport: Some(Transport::Streaming),
+            blocked: blocked(Transport::Streaming),
+        });
     }
     if caps.keywords || verified_keywords {
-        labels.push(("number", "Keywords"));
+        labels.push(CapabilityBadge {
+            symbol: "number",
+            label: "Keywords",
+            transport: None,
+            blocked: false,
+        });
     }
     if caps.prompt {
-        labels.push(("text.alignleft", "Context"));
+        labels.push(CapabilityBadge {
+            symbol: "text.alignleft",
+            label: "Context",
+            transport: None,
+            blocked: false,
+        });
     }
     if caps.formatting {
-        labels.push(("textformat", "Format"));
+        labels.push(CapabilityBadge {
+            symbol: "textformat",
+            label: "Format",
+            transport: None,
+            blocked: false,
+        });
     }
     if caps.no_verbatim {
-        labels.push(("sparkles", "Clean"));
+        labels.push(CapabilityBadge {
+            symbol: "sparkles",
+            label: "Clean",
+            transport: None,
+            blocked: false,
+        });
     }
     labels
 }
@@ -543,6 +602,36 @@ mod tests {
             capability_badges("deepgram::nova-3", false)
                 .iter()
                 .any(|(_, label)| *label == "Live")
+        );
+    }
+
+    #[test]
+    fn capability_badges_reflect_the_last_endpoint_check_per_transport() {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            provider: crate::providers::Provider::Deepgram,
+            transport: Transport::Streaming,
+            model: "deepgram::nova-3".into(),
+            outcome: CheckOutcome::Blocked,
+            latency_ms: 20,
+            checked_at_ms: 1,
+        });
+        let badges = capability_badges_with_checks("deepgram::nova-3", false, &checks);
+        let recorded = badges
+            .iter()
+            .find(|badge| badge.label == "Recorded")
+            .unwrap();
+        let live = badges.iter().find(|badge| badge.label == "Live").unwrap();
+        assert!(!recorded.blocked);
+        assert!(live.blocked);
+        assert_eq!(live.transport, Some(Transport::Streaming));
+        assert!(
+            capability_badges_with_checks("deepgram::nova-3", false, &NetworkChecks::default())
+                .iter()
+                .all(|badge| !badge.blocked)
         );
     }
 

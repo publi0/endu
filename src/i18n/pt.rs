@@ -1750,4 +1750,64 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "↑  Drag Endu into the {permission} list above",
         "↑  Arraste o Endu para a lista de {permission} acima",
     ),
+    (
+        "Add a provider key in Providers before checking endpoints.",
+        "Adicione uma chave de provedor em Provedores antes de verificar os endpoints.",
+    ),
+    (
+        "Blocked by network or proxy",
+        "Bloqueado pela rede ou proxy",
+    ),
+    (
+        "Both recorded audio and live streaming failed the last network check.",
+        "Tanto o áudio gravado quanto a transcrição ao vivo falharam na última verificação de rede.",
+    ),
+    ("Check endpoints", "Verificar endpoints"),
+    (
+        "Corporate network retry",
+        "Nova tentativa em rede corporativa",
+    ),
+    (
+        "Could not load the bundled audio clip.",
+        "Não foi possível carregar o clipe de áudio incluído.",
+    ),
+    (
+        "Could not save network check results.",
+        "Não foi possível salvar os resultados da verificação de rede.",
+    ),
+    ("Endpoint checks", "Verificação de endpoints"),
+    (
+        "Endpoint or model unavailable",
+        "Endpoint ou modelo indisponível",
+    ),
+    ("Key rejected", "Chave rejeitada"),
+    (
+        "Live streaming failed the last network check on this network.",
+        "A transcrição ao vivo falhou na última verificação de rede nesta rede.",
+    ),
+    (
+        "Live streaming failed the last network check; recorded audio remains available.",
+        "A transcrição ao vivo falhou na última verificação de rede; o áudio gravado continua disponível.",
+    ),
+    ("Network compatibility", "Compatibilidade de rede"),
+    ("Not checked", "Não verificado"),
+    ("OK", "OK"),
+    ("OK · {ms} ms", "OK · {ms} ms"),
+    (
+        "Recorded audio failed the last network check on this network.",
+        "O áudio gravado falhou na última verificação de rede nesta rede.",
+    ),
+    (
+        "Recorded audio failed the last network check; live streaming remains available.",
+        "O áudio gravado falhou na última verificação de rede; a transcrição ao vivo continua disponível.",
+    ),
+    (
+        "Sends the bundled synthetic clip to the recorded audio and live endpoints; a proxy block shows here even when the key test passes.",
+        "Envia o clipe sintético incluído para testar os endpoints de áudio gravado e ao vivo; um bloqueio do proxy aparece aqui mesmo quando o teste da chave passa.",
+    ),
+    (
+        "When a checked transport is blocked, use the working transport and retry live streaming when recorded audio is unavailable.",
+        "Quando um transporte verificado estiver bloqueado, use o transporte que funciona e tente novamente ao vivo quando o áudio gravado estiver indisponível.",
+    ),
+    ("blocked", "bloqueado"),
 ];

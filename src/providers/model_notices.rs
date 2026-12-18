@@ -1,6 +1,7 @@
 //! Per-model notices for selected primary/fallback rows. Pure configuration
 //! inspection: no runtime globals, credentials, file access, or network calls.
 
+use super::network_check::{NetworkChecks, Transport};
 use super::{ModelRef, Provider, microsoft_endpoint, options};
 use crate::i18n::t;
 use crate::openrouter::{AUTO_LANGUAGE, Config};
@@ -104,6 +105,48 @@ pub fn model_notices(config: &Config, id: &str) -> Vec<ModelNotice> {
     notices
 }
 
+/// Existing notices plus warnings from the last on-demand network check.
+/// Check results never alter saved selections; they only explain which
+/// transport is currently usable on this network.
+pub fn model_notices_with_network(
+    config: &Config,
+    id: &str,
+    checks: &NetworkChecks,
+) -> Vec<ModelNotice> {
+    let mut notices = model_notices(config, id);
+    let model = ModelRef::parse(id);
+    let caps = model.capabilities();
+    let batch_blocked = caps.batch && checks.blocked(model.provider, Transport::Batch);
+    let stream_blocked = caps.streaming && checks.blocked(model.provider, Transport::Streaming);
+    let notice = match (batch_blocked, stream_blocked, caps.batch, caps.streaming) {
+        (true, true, _, _) => Some((
+            t("Both recorded audio and live streaming failed the last network check."),
+            true,
+        )),
+        (true, false, true, true) => Some((
+            t("Recorded audio failed the last network check; live streaming remains available."),
+            true,
+        )),
+        (false, true, true, true) => Some((
+            t("Live streaming failed the last network check; recorded audio remains available."),
+            true,
+        )),
+        (true, false, true, false) => Some((
+            t("Recorded audio failed the last network check on this network."),
+            true,
+        )),
+        (false, true, false, true) => Some((
+            t("Live streaming failed the last network check on this network."),
+            true,
+        )),
+        _ => None,
+    };
+    if let Some((text, is_error)) = notice {
+        notices.push(ModelNotice { text, is_error });
+    }
+    notices
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +193,45 @@ mod tests {
         ] {
             assert!(model_notices(&config, id).is_empty());
         }
+    }
+
+    #[test]
+    fn network_check_notices_describe_blocked_transports_without_changing_checks() {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let config = Config::default();
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            provider: Provider::Deepgram,
+            transport: Transport::Batch,
+            model: "deepgram::nova-3".into(),
+            outcome: CheckOutcome::Blocked,
+            latency_ms: 12,
+            checked_at_ms: 1,
+        });
+        let notices = model_notices_with_network(&config, "deepgram::nova-3", &checks);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].is_error);
+        assert!(notices[0].text.contains("Recorded audio failed"));
+
+        checks.insert(EndpointCheck {
+            provider: Provider::OpenAi,
+            transport: Transport::Streaming,
+            model: "openai::gpt-live-transcribe".into(),
+            outcome: CheckOutcome::Blocked,
+            latency_ms: 12,
+            checked_at_ms: 1,
+        });
+        let notices = model_notices_with_network(&config, "openai::gpt-live-transcribe", &checks);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].text.contains("Live streaming failed"));
+        let none = model_notices_with_network(
+            &config,
+            "openai::gpt-live-transcribe",
+            &NetworkChecks::default(),
+        );
+        assert!(none.is_empty());
     }
 
     #[test]

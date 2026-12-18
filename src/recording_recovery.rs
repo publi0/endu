@@ -987,19 +987,13 @@ impl RecordingRecovery {
     }
 
     /// Retries a failed recording using either the current Models chain (`None`)
-    /// or a one-off batch-capable model override (`Some(model_id)`) without
-    /// modifying `openrouter.json`.
+    /// or a one-off model override (`Some(model_id)`) without modifying
+    /// `openrouter.json`. Streaming-only models can answer the saved clip over
+    /// their completed-audio WebSocket.
     pub fn retry_with_model(&self, id: &str, model_override: Option<String>) -> io::Result<()> {
         let model_override = model_override
             .map(|model| model.trim().to_owned())
             .filter(|model| !model.is_empty());
-        if let Some(model) = model_override.as_deref()
-            && crate::providers::is_realtime_only(model)
-        {
-            return Err(io::Error::other(t(
-                "Only recorded-audio models can retry a saved recording.",
-            )));
-        }
         let vocabulary = crate::vocabulary::Snapshot::current();
         let remote = vocabulary.clone();
         self.retry_with_processing(
@@ -2269,15 +2263,21 @@ mod tests {
     }
 
     #[test]
-    fn alternate_model_retry_rejects_realtime_only_models_and_playback_stops_cleanly() {
+    fn alternate_model_retry_accepts_streaming_only_models_and_playback_stops_cleanly() {
         let fixture = Fixture::new();
         let store = fixture.store();
         let id = failed(&store);
-        let error = store
+        store
             .retry_with_model(&id, Some("elevenlabs::scribe_v2_realtime".into()))
-            .unwrap_err();
-        assert!(error.to_string().contains("recorded-audio"));
-        assert!(!store.retry_in_progress());
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while store.retry_in_progress() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The test build has no network transport, so the entry stays failed,
+        // but validation no longer rejects a streaming-only override.
+        assert_eq!(store.entries("")[0].status, RecoveryStatus::Failed);
 
         let playback = store.play(&id).unwrap();
         assert!(playback.is_playing(&id));

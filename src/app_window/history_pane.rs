@@ -136,9 +136,9 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Batch-capable models from currently connected providers, prefixed by
-    /// `Current` ("Current models") and filtered by `query`. Uses cached key
-    /// availability only.
+    /// Models from currently connected providers, prefixed by `Current`
+    /// ("Current models") and filtered by `query`. Uses cached key availability
+    /// only; streaming-only models answer saved audio over their WebSocket.
     pub(super) fn recovery_retry_model_choices(
         &self,
         query: &str,
@@ -158,9 +158,7 @@ impl AppWindow {
         }
         for model in catalog {
             let parsed = crate::providers::ModelRef::parse(&model.id);
-            if !available.contains(&parsed.provider)
-                || crate::providers::is_realtime_only(&model.id)
-            {
+            if !available.contains(&parsed.provider) {
                 continue;
             }
             let provider = if model.provider.is_empty() {

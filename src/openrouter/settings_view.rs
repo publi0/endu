@@ -171,6 +171,7 @@ pub struct OpenRouterSettings {
     advanced: Option<AdvancedInputs>,
     advanced_saved: AdvancedForm,
     advanced_dirty: bool,
+    network_checks: crate::providers::network_check::NetworkChecks,
     key_operation: Option<KeyOperation>,
     message: Option<(Scope, bool, String)>,
     /// Counts reports so each new key result pops its mark in again.
@@ -329,6 +330,11 @@ impl OpenRouterSettings {
             advanced,
             advanced_saved: form,
             advanced_dirty: false,
+            network_checks: if preview {
+                crate::providers::network_check::NetworkChecks::preview_fixture()
+            } else {
+                Default::default()
+            },
             key_operation: None,
             message,
             message_count: 0,
@@ -467,6 +473,17 @@ impl OpenRouterSettings {
 
     pub(crate) fn config_snapshot(&self) -> Config {
         self.config.clone()
+    }
+
+    pub fn set_network_checks(
+        &mut self,
+        checks: crate::providers::network_check::NetworkChecks,
+        cx: &mut Context<Self>,
+    ) {
+        if self.network_checks != checks {
+            self.network_checks = checks;
+            cx.notify();
+        }
     }
 
     pub(crate) fn apply_imported_config(&mut self, config: Config, cx: &mut Context<Self>) {
@@ -1436,11 +1453,17 @@ impl OpenRouterSettings {
             .items_center()
             .gap(px(4.0))
             .children(
-                catalog::capability_badges(id, verified_keywords)
+                catalog::capability_badges_with_checks(id, verified_keywords, &self.network_checks)
                     .into_iter()
                     .enumerate()
-                    .map(|(index, (symbol, label))| {
+                    .map(|(index, badge)| {
                         let label_selector = format!("{selector}-label-{index}");
+                        let color = if badge.blocked { NEGATIVE } else { MUTED };
+                        let text = if badge.blocked {
+                            format!("{} · {}", t(badge.label), t("blocked"))
+                        } else {
+                            t(badge.label).to_owned()
+                        };
                         div()
                             .flex_none()
                             .flex()
@@ -1448,8 +1471,8 @@ impl OpenRouterSettings {
                             .gap(px(3.0))
                             .child(div().size(px(10.0)).flex_none().child(
                                 crate::desktop_ui::symbol(
-                                    symbol,
-                                    MUTED,
+                                    badge.symbol,
+                                    color,
                                     10.0,
                                     crate::desktop_ui::SymbolWeight::Regular,
                                 ),
@@ -1460,8 +1483,8 @@ impl OpenRouterSettings {
                                     .flex_none()
                                     .text_size(px(10.0))
                                     .line_height(px(16.0))
-                                    .text_color(rgb(MUTED))
-                                    .child(t(label)),
+                                    .text_color(rgb(color))
+                                    .child(text),
                             )
                     }),
             )
@@ -1529,7 +1552,8 @@ impl OpenRouterSettings {
     }
 
     fn render_model_notices(&self, slot: usize, id: &str) -> Option<AnyElement> {
-        let notices = crate::providers::model_notices(&self.config, id);
+        let notices =
+            crate::providers::model_notices_with_network(&self.config, id, &self.network_checks);
         if notices.is_empty() {
             return None;
         }
@@ -2229,6 +2253,35 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("model-slot-1").unwrap().size.height < before);
+    }
+
+    #[gpui::test]
+    fn blocked_endpoint_check_marks_badge_and_shows_selected_model_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| OpenRouterSettings::new(false, true, cx));
+        cx.simulate_resize(gpui::size(px(760.0), px(1800.0)));
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            provider: Provider::Deepgram,
+            transport: Transport::Batch,
+            model: "deepgram::nova-3".into(),
+            outcome: CheckOutcome::Blocked,
+            latency_ms: 30,
+            checked_at_ms: 1,
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.config.transcription.models = vec!["deepgram::nova-3".into()];
+                view.set_network_checks(checks, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("model-notices-0").is_some());
+        assert!(cx.debug_bounds("model-capabilities-0-label-0").is_some());
     }
 
     #[gpui::test]

@@ -168,6 +168,13 @@ Only modules whose name does not say enough:
   invented names, outside capture. Never probe with user recordings or names,
   and never log bodies, keys or raw probe errors. HTTP 200 or metadata alone
   never proves hint support (`openrouter::vocabulary_support`).
+- Endpoint network checks run on demand from Providers with the bundled
+  synthetic clip only, store safe outcome categories privately (never exported
+  or logged with bodies), and never change saved model selections. With
+  `corporate_network_retry` enabled, the last check steers transport choice:
+  blocked recorded audio uses live/streaming (with one same-model retry when
+  the other transport is unavailable) and blocked live skips to recorded
+  audio; unknown checks keep the normal path.
 
 ### Output, History and recovery
 

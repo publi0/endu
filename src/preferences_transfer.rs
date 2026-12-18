@@ -163,6 +163,8 @@ struct TranscriptionPreferences {
     rate_limit_retry_max_wait_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fallback_retries: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corporate_network_retry: Option<bool>,
     temperature: Option<f32>,
     trim_silence: bool,
 }
@@ -670,6 +672,7 @@ impl TranscriptionPreferences {
             chunk_seconds: config.chunk_seconds,
             rate_limit_retry_max_wait_ms: config.rate_limit_retry_max_wait_ms,
             fallback_retries: Some(config.fallback_retries),
+            corporate_network_retry: Some(config.corporate_network_retry),
             temperature: config.temperature,
             trim_silence: config.trim_silence,
         }
@@ -696,6 +699,9 @@ impl TranscriptionPreferences {
             chunk_seconds: self.chunk_seconds,
             rate_limit_retry_max_wait_ms: self.rate_limit_retry_max_wait_ms,
             fallback_retries: self.fallback_retries.unwrap_or(previous.fallback_retries),
+            corporate_network_retry: self
+                .corporate_network_retry
+                .unwrap_or(previous.corporate_network_retry),
             temperature: self.temperature,
             trim_silence: self.trim_silence,
         }
@@ -1062,6 +1068,36 @@ mod tests {
             assert_eq!(applied.release_tail_ms, 0);
             assert_eq!(applied.post_processing, current.post_processing);
         }
+    }
+
+    #[test]
+    fn corporate_network_retry_exports_and_legacy_imports_preserve_local_choice() {
+        let mut source = Config::default();
+        source.transcription.corporate_network_retry = true;
+        let bytes = export_bytes(&settings(), &source).unwrap();
+        let imported = decode(&bytes).unwrap();
+        assert!(
+            imported
+                .transcription
+                .into_config(&TranscriptionConfig::default())
+                .corporate_network_retry
+        );
+        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        legacy["transcription"]
+            .as_object_mut()
+            .unwrap()
+            .remove("corporate_network_retry");
+        let imported = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let previous = TranscriptionConfig {
+            corporate_network_retry: true,
+            ..Default::default()
+        };
+        assert!(
+            imported
+                .transcription
+                .into_config(&previous)
+                .corporate_network_retry
+        );
     }
 
     #[test]

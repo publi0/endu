@@ -112,6 +112,10 @@ pub struct TranscriptionConfig {
     /// default behavior (single attempt plus legacy 429/Opus/hint handling).
     /// Setting this above zero explicitly accepts resending timed-out requests.
     pub fallback_retries: u64,
+    /// When on, the last endpoint check steers transport choice: a blocked
+    /// batch path uses live/streaming (and retries it), while a blocked live
+    /// path skips straight to recorded audio. Off keeps the default behavior.
+    pub corporate_network_retry: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     /// Cut silence before sending: leading and trailing silence is removed,
@@ -146,6 +150,7 @@ impl Default for TranscriptionConfig {
             chunk_seconds: 120,
             rate_limit_retry_max_wait_ms: 2_000,
             fallback_retries: 0,
+            corporate_network_retry: false,
             temperature: Some(0.0),
             trim_silence: true,
         }
@@ -197,6 +202,10 @@ pub fn load_config() -> Result<Config> {
     crate::providers::validate_profiles(&config.transcription.model_options)
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
     crate::providers::apply_runtime(&config);
+    #[cfg(not(test))]
+    crate::providers::network_check::apply_runtime(
+        &crate::providers::network_check::NetworkChecks::load_from_disk(),
+    );
     Ok(config)
 }
 

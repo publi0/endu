@@ -744,6 +744,55 @@ fn http_body_failure(error: &ureq::Error, keyword_count: usize) -> TransportFail
     TransportFailure(http_error_kind(error, true), keyword_count)
 }
 
+/// Sends the bundled synthetic clip through the recorded-audio transport for
+/// an explicit, on-demand network check. Returns only a safe outcome category.
+pub(crate) fn probe_recorded(
+    config: &Config,
+    model_id: &str,
+    samples: &[f32],
+    timeout: Duration,
+) -> std::result::Result<(), super::network_check::CheckOutcome> {
+    use super::network_check::{CheckOutcome, outcome_from_http_status};
+    let model = ModelRef::parse(model_id);
+    if !model.capabilities().batch {
+        return Err(CheckOutcome::Unavailable);
+    }
+    let options = super::options(config, model_id);
+    if options.validate().is_err() {
+        return Err(CheckOutcome::Unavailable);
+    }
+    let wav = encode_wav(samples).map_err(|_| CheckOutcome::Unavailable)?;
+    let request = request(
+        config,
+        model,
+        &options,
+        Upload::wav(&wav),
+        &Snapshot::default(),
+        &HintPlan::default(),
+        true,
+    )
+    .map_err(|_| CheckOutcome::Unavailable)?;
+    match send(&request, config, timeout, None) {
+        Ok(response) if response.is_success() => match parse(model.provider, &response.body) {
+            Ok((text, _)) if !text.trim().is_empty() => Ok(()),
+            _ => Err(CheckOutcome::Blocked),
+        },
+        Ok(response) => Err(outcome_from_http_status(response.status)),
+        Err(error) => Err(
+            match error
+                .downcast_ref::<TransportFailure>()
+                .map(|failure| failure.0)
+            {
+                Some(ErrorKind::Auth) => CheckOutcome::Auth,
+                Some(ErrorKind::Timeout | ErrorKind::Network) => CheckOutcome::Network,
+                Some(ErrorKind::Rejected) => CheckOutcome::Unavailable,
+                Some(ErrorKind::InvalidResponse) => CheckOutcome::Unavailable,
+                _ => CheckOutcome::Network,
+            },
+        ),
+    }
+}
+
 fn send(
     request: &Request,
     config: &Config,
@@ -1078,6 +1127,7 @@ fn recorded_upload_origin(
     config: &Config,
     has_key: &dyn Fn(Provider) -> bool,
 ) -> Option<PrewarmOrigin> {
+    let checks = super::network_check::active();
     let (id, options) = config
         .transcription
         .models
@@ -1087,7 +1137,10 @@ fn recorded_upload_origin(
         .map(|id| (id, super::options(config, id)))
         .find(|(id, options)| {
             let model = ModelRef::parse(id);
-            model.capabilities().batch && options.validate().is_ok() && has_key(model.provider)
+            model.capabilities().batch
+                && !super::network_check::use_streaming_for_recorded(config, id, &checks)
+                && options.validate().is_ok()
+                && has_key(model.provider)
         })?;
     let model = ModelRef::parse(id);
     if closes_idle_quickly(model.provider) {
@@ -1416,8 +1469,16 @@ impl Chain<'_> {
             .map(|id| id.trim())
             .filter(|id| !id.is_empty())
             .collect();
+        let checks = super::network_check::active();
+        let primary_corporate_streaming = active_models.first().is_some_and(|id| {
+            super::network_check::corporate_streaming_retry(self.config, id, &checks)
+        });
         for (model_index, id) in active_models.iter().copied().enumerate() {
-            if skip_primary && model_index == 0 && active_models.len() > 1 {
+            if skip_primary
+                && model_index == 0
+                && active_models.len() > 1
+                && !primary_corporate_streaming
+            {
                 continue;
             }
             // When a fallback model follows in the chain, move directly to it on
@@ -1439,6 +1500,21 @@ impl Chain<'_> {
                 );
                 continue;
             }
+            let use_completed = !capability.batch
+                || super::network_check::use_streaming_for_recorded(self.config, id, &checks);
+            // Corporate mode retries the available streaming path once even on
+            // a primary with a fallback, when batch is blocked or absent.
+            let corporate_retry = use_completed
+                && super::network_check::corporate_streaming_retry(self.config, id, &checks);
+            let retry_allowed = allow_same_model_retry || corporate_retry;
+            let max_retries = if allow_same_model_retry {
+                self.config
+                    .transcription
+                    .fallback_retries
+                    .max(u64::from(corporate_retry))
+            } else {
+                u64::from(corporate_retry)
+            };
             let mut rate_retried = false;
             let mut fallback_retry_count: u64 = 0;
             let mut without_hints = false;
@@ -1456,7 +1532,7 @@ impl Chain<'_> {
                     break;
                 }
                 let mut timeout = self.config.attempt_timeout().min(remaining);
-                if !capability.batch {
+                if use_completed {
                     let at = Instant::now();
                     let mut without_remote = self.vocabulary.settings().clone();
                     without_remote.remote_hints = false;
@@ -1505,9 +1581,9 @@ impl Chain<'_> {
                             );
                             let available = self.remaining(started, initial_spent, spent);
                             if let Some(wait) = fallback_retry_wait(
-                                allow_same_model_retry,
+                                retry_allowed,
                                 fallback_retry_count,
-                                self.config.transcription.fallback_retries,
+                                max_retries,
                                 false,
                                 None,
                                 self.config.transcription.rate_limit_retry_max_wait_ms,
@@ -1557,7 +1633,7 @@ impl Chain<'_> {
                                     ErrorKind::Rejected,
                                     "vocabulary parameter rejected",
                                 );
-                                if allow_same_model_retry {
+                                if retry_allowed {
                                     without_hints = true;
                                     continue;
                                 }
@@ -1571,9 +1647,9 @@ impl Chain<'_> {
                             );
                             if transient_live
                                 && let Some(wait) = fallback_retry_wait(
-                                    allow_same_model_retry,
+                                    retry_allowed,
                                     fallback_retry_count,
-                                    self.config.transcription.fallback_retries,
+                                    max_retries,
                                     status == Some(429),
                                     live_retry_after,
                                     self.config.transcription.rate_limit_retry_max_wait_ms,
@@ -1608,9 +1684,10 @@ impl Chain<'_> {
                             let max_wait = Duration::from_millis(
                                 self.config.transcription.rate_limit_retry_max_wait_ms,
                             );
-                            if allow_same_model_retry
+                            if retry_allowed
                                 && status == Some(429)
                                 && !rate_retried
+                                && fallback_retry_count == 0
                                 && self.config.transcription.fallback_retries == 0
                                 && retry_wait <= max_wait
                                 && available > retry_wait
@@ -1766,7 +1843,7 @@ impl Chain<'_> {
                                 // returned text decodes it, so its empty
                                 // answer is the real outcome and is not
                                 // billed twice.
-                                if allow_same_model_retry
+                                if retry_allowed
                                     && request.opus
                                     && !opus_retried
                                     && !opus_confirmed(id)
@@ -1777,9 +1854,9 @@ impl Chain<'_> {
                                 }
                                 let available = self.remaining(started, initial_spent, spent);
                                 if let Some(wait) = fallback_retry_wait(
-                                    allow_same_model_retry,
+                                    retry_allowed,
                                     fallback_retry_count,
-                                    self.config.transcription.fallback_retries,
+                                    max_retries,
                                     false,
                                     None,
                                     self.config.transcription.rate_limit_retry_max_wait_ms,
@@ -1822,7 +1899,7 @@ impl Chain<'_> {
                                 ErrorKind::from_status(response.status),
                                 &format!("HTTP {}: vocabulary parameter rejected", response.status),
                             );
-                            if allow_same_model_retry {
+                            if retry_allowed {
                                 without_hints = true;
                                 continue;
                             }
@@ -1835,7 +1912,7 @@ impl Chain<'_> {
                                 &format!("HTTP {}: compressed audio rejected", response.status),
                             );
                             remember_opus_rejection(id);
-                            if allow_same_model_retry {
+                            if retry_allowed {
                                 opus_retried = true;
                                 continue;
                             }
@@ -1844,9 +1921,9 @@ impl Chain<'_> {
                         let available = self.remaining(started, initial_spent, spent);
                         if is_transient_http_status(response.status)
                             && let Some(wait) = fallback_retry_wait(
-                                allow_same_model_retry,
+                                retry_allowed,
                                 fallback_retry_count,
-                                self.config.transcription.fallback_retries,
+                                max_retries,
                                 response.status == 429,
                                 response.retry_after,
                                 self.config.transcription.rate_limit_retry_max_wait_ms,
@@ -1872,9 +1949,10 @@ impl Chain<'_> {
                             continue;
                         }
                         let wait = response.retry_after.unwrap_or(Duration::from_secs(1));
-                        if allow_same_model_retry
+                        if retry_allowed
                             && response.status == 429
                             && !rate_retried
+                            && fallback_retry_count == 0
                             && self.config.transcription.fallback_retries == 0
                             && self.config.transcription.rate_limit_retry_max_wait_ms > 0
                             && wait
@@ -1932,9 +2010,9 @@ impl Chain<'_> {
                         let available = self.remaining(started, initial_spent, spent);
                         if is_transient_transport_error(kind)
                             && let Some(wait) = fallback_retry_wait(
-                                allow_same_model_retry,
+                                retry_allowed,
                                 fallback_retry_count,
-                                self.config.transcription.fallback_retries,
+                                max_retries,
                                 false,
                                 None,
                                 self.config.transcription.rate_limit_retry_max_wait_ms,
@@ -2093,9 +2171,6 @@ fn transcribe_with_options(
         None => crate::openrouter::load_config()?,
     };
     if let Some(model) = model_override.map(str::trim).filter(|id| !id.is_empty()) {
-        if super::is_realtime_only(model) {
-            bail!("Only recorded-audio models can retry a saved recording.");
-        }
         config.transcription.models = vec![model.to_owned()];
     }
     let vocabulary = live
@@ -2163,6 +2238,9 @@ fn transcribe_configured_with_cancel(
     completed: &mut CompletedSender<'_>,
     sleep: &mut dyn FnMut(Duration),
 ) -> Result<Transcription> {
+    let checks = super::network_check::active();
+    let live =
+        live.filter(|live| !super::network_check::skip_live(config, live.model_id(), &checks));
     let cancelled =
         cancelled.or_else(|| live.as_ref().map(streaming::PendingLive::cancellation_flag));
     // Returning without a sample (cancellation) leaves streamed audio unaccounted,
@@ -6306,5 +6384,205 @@ mod tests {
         .unwrap();
         assert_eq!(result.text, "ok from mai");
         assert_eq!(calls, [(Provider::Microsoft, 1), (Provider::Microsoft, 0)]);
+    }
+
+    fn check(
+        provider: Provider,
+        transport: crate::providers::network_check::Transport,
+        outcome: crate::providers::network_check::CheckOutcome,
+    ) -> crate::providers::network_check::EndpointCheck {
+        crate::providers::network_check::EndpointCheck {
+            provider,
+            transport,
+            model: String::new(),
+            outcome,
+            latency_ms: 12,
+            checked_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn corporate_network_check_uses_streaming_when_batch_is_blocked() {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let mut config = config(&["deepgram::nova-3"]);
+        config.transcription.corporate_network_retry = true;
+        config.transcription.trim_silence = false;
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            model: "deepgram::nova-3".into(),
+            ..check(Provider::Deepgram, Transport::Batch, CheckOutcome::Blocked)
+        });
+        checks.insert(EndpointCheck {
+            model: "deepgram::nova-3".into(),
+            ..check(Provider::Deepgram, Transport::Streaming, CheckOutcome::Ok)
+        });
+        let speech = vec![0.1f32; 1_600];
+        let vocabulary = Snapshot::default();
+        let hints = HintPlan::default();
+        let result = crate::providers::network_check::with_test_checks(checks, || {
+            let mut progress = Progress::default();
+            Chain {
+                config: &config,
+                vocabulary: &vocabulary,
+                hints: &hints,
+                cancelled: None,
+            }
+            .run(
+                &speech,
+                Duration::ZERO,
+                &mut progress,
+                &mut |_, _| panic!("blocked batch transport must not POST"),
+                &mut |id, _, _, _| {
+                    Ok(streaming::LiveResult {
+                        text: "through live websocket".into(),
+                        model: id.into(),
+                        keyword_count: 0,
+                        latency_ms: 19,
+                    })
+                },
+                &mut |_| panic!("no retry needed"),
+            )
+        })
+        .unwrap();
+        assert_eq!(result.text, "through live websocket");
+
+        // With the toggle off, the same blocked check does not change routing.
+        config.transcription.corporate_network_retry = false;
+        let result = crate::providers::network_check::with_test_checks(
+            {
+                let mut checks = NetworkChecks::default();
+                checks.insert(EndpointCheck {
+                    model: "deepgram::nova-3".into(),
+                    ..check(Provider::Deepgram, Transport::Batch, CheckOutcome::Blocked)
+                });
+                checks
+            },
+            || {
+                let mut progress = Progress::default();
+                Chain {
+                    config: &config,
+                    vocabulary: &vocabulary,
+                    hints: &hints,
+                    cancelled: None,
+                }
+                .run(
+                    &speech,
+                    Duration::ZERO,
+                    &mut progress,
+                    &mut |_, _| {
+                        (
+                            Ok(response(200, r#"{"results":{"channels":[{"alternatives":[{"transcript":"through post"}]}]}}"#, None)),
+                            Duration::from_millis(10),
+                        )
+                    },
+                    &mut |_, _, _, _| panic!("toggle off keeps upload path"),
+                    &mut |_| panic!("no retry needed"),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(result.text, "through post");
+    }
+
+    #[test]
+    fn corporate_retry_recovers_primary_over_live_even_with_a_fallback() {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let mut config = config(&["deepgram::nova-3", "openai/gpt-transcribe"]);
+        config.transcription.corporate_network_retry = true;
+        config.transcription.trim_silence = false;
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            model: "deepgram::nova-3".into(),
+            ..check(Provider::Deepgram, Transport::Batch, CheckOutcome::Blocked)
+        });
+        let speech = vec![0.1f32; 1_600];
+        let vocabulary = Snapshot::default();
+        let hints = HintPlan::default();
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let result = crate::providers::network_check::with_test_checks(checks, || {
+            let mut progress = Progress::default();
+            Chain {
+                config: &config,
+                vocabulary: &vocabulary,
+                hints: &hints,
+                cancelled: None,
+            }
+            .run_inner(
+                &speech,
+                Duration::ZERO,
+                true,
+                &mut progress,
+                &mut |_, _| panic!("fallback POST must not run when live can retry"),
+                &mut |id, _, _, _| {
+                    calls += 1;
+                    if calls == 1 {
+                        Err(streaming::fixture_error(None, false))
+                    } else {
+                        Ok(streaming::LiveResult {
+                            text: "live recovered".into(),
+                            model: id.into(),
+                            keyword_count: 0,
+                            latency_ms: 14,
+                        })
+                    }
+                },
+                &mut |wait| sleeps.push(wait),
+            )
+        })
+        .unwrap();
+        assert_eq!(result.text, "live recovered");
+        assert_eq!(calls, 2);
+        assert_eq!(sleeps.len(), 1);
+    }
+
+    #[test]
+    fn corporate_streaming_only_primary_retries_streaming_once_before_fallback() {
+        let mut config = config(&["elevenlabs::scribe_v2_realtime", "openai/gpt-transcribe"]);
+        config.transcription.corporate_network_retry = true;
+        config.transcription.trim_silence = false;
+        let speech = vec![0.1f32; 1_600];
+        let vocabulary = Snapshot::default();
+        let hints = HintPlan::default();
+        let mut calls = 0;
+        let result = crate::providers::network_check::with_test_checks(
+            crate::providers::network_check::NetworkChecks::default(),
+            || {
+                let mut progress = Progress::default();
+                Chain {
+                    config: &config,
+                    vocabulary: &vocabulary,
+                    hints: &hints,
+                    cancelled: None,
+                }
+                .run(
+                    &speech,
+                    Duration::ZERO,
+                    &mut progress,
+                    &mut |_, _| panic!("streaming-only model never POSTs"),
+                    &mut |id, _, _, _| {
+                        calls += 1;
+                        if calls == 1 {
+                            Err(streaming::fixture_error(None, false))
+                        } else {
+                            Ok(streaming::LiveResult {
+                                text: "streaming retry".into(),
+                                model: id.into(),
+                                keyword_count: 0,
+                                latency_ms: 11,
+                            })
+                        }
+                    },
+                    &mut |_| {},
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(result.text, "streaming retry");
+        assert_eq!(calls, 2);
     }
 }

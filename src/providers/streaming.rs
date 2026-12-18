@@ -496,8 +496,11 @@ fn discard_context(config: &Config) -> DiscardContext {
 pub(crate) fn live_primary(config: &Config) -> Option<&str> {
     let id = config.transcription.models.first()?;
     let options = super::options(config, id);
-    (options.streaming && ModelRef::parse(id).can_stream_language(&options.language))
-        .then_some(id.as_str())
+    let checks = super::network_check::active();
+    (options.streaming
+        && ModelRef::parse(id).can_stream_language(&options.language)
+        && !super::network_check::skip_live(config, id, &checks))
+    .then_some(id.as_str())
 }
 
 impl LiveCapture {

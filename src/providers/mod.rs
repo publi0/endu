@@ -12,11 +12,12 @@ mod meta;
 mod microsoft;
 mod microsoft_speech;
 mod model_notices;
+pub mod network_check;
 mod opus;
 pub mod pricing;
 pub(crate) mod proxy;
 pub use microsoft::{MicrosoftConfig, microsoft_endpoint};
-pub use model_notices::model_notices;
+pub use model_notices::model_notices_with_network;
 pub mod streaming;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]

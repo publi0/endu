@@ -877,6 +877,8 @@ impl AppWindow {
                 cx,
             )
         });
+        let checks = providers.read(cx).network_checks_snapshot();
+        openrouter_settings.update(cx, |view, cx| view.set_network_checks(checks, cx));
         let mut config = openrouter_settings.read(cx).config_snapshot();
         if preview_mode {
             // Keep the chain fixture while sharing local connection fixtures
@@ -933,6 +935,9 @@ impl AppWindow {
                 });
                 this.model_options
                     .update(cx, |view, cx| view.set_available_providers(available, cx));
+                let checks = this.providers.read(cx).network_checks_snapshot();
+                this.openrouter_settings
+                    .update(cx, |view, cx| view.set_network_checks(checks, cx));
                 let config = this.providers.read(cx).config_snapshot();
                 this.synchronize_model_config(config, cx);
                 this.poll_setup(true);
@@ -3242,6 +3247,13 @@ mod tests {
                     .iter()
                     .all(|choice| choice.model_id().is_some_and(|id| id.contains("nova"))),
                 "filtered choices should match the query"
+            );
+            let realtime = view.recovery_retry_model_choices("scribe_v2_realtime", cx);
+            assert!(
+                realtime
+                    .iter()
+                    .any(|choice| choice.model_id() == Some("elevenlabs::scribe_v2_realtime")),
+                "streaming-only models can answer a saved recording over their WebSocket"
             );
             choices[0].model_id().map(str::to_owned)
         });
