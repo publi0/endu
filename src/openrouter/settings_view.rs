@@ -2230,14 +2230,11 @@ mod tests {
                 };
                 let choices = ids(view, cx);
                 assert_eq!(
-                    &choices[..3],
-                    [
-                        "microsoft::MAI-Transcribe-2.5",
-                        "google::gemini-3.5-transcribe",
-                        "deepgram::nova-3",
-                    ]
+                    &choices[..2],
+                    ["google::gemini-3.5-transcribe", "deepgram::nova-3",]
                 );
-                assert!(choices[3..].iter().all(|id| !catalog::is_recommended(id)));
+                assert!(!catalog::is_recommended("microsoft::MAI-Transcribe-2.5"));
+                assert!(choices[2..].iter().all(|id| !catalog::is_recommended(id)));
                 let search = view.picker.as_ref().unwrap().search.clone();
                 search.update(cx, |input, cx| input.set_text("nova", cx));
                 assert_eq!(ids(view, cx), ["deepgram::nova-3", "deepgram::nova-2"]);
@@ -2287,14 +2284,14 @@ mod tests {
                     .map(|choice| choice.id().to_owned())
                     .collect();
                 assert_eq!(
-                    &ids[..4],
+                    &ids[..3],
                     [
-                        "microsoft::MAI-Transcribe-2.5",
                         "microsoft/mai-transcribe-2.5",
                         "google::gemini-3.5-transcribe",
                         "deepgram::nova-3",
                     ]
                 );
+                assert!(!catalog::is_recommended("microsoft::MAI-Transcribe-2.5"));
             })
         });
     }

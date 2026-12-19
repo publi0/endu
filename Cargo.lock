@@ -6842,7 +6842,7 @@ dependencies = [
 
 [[package]]
 name = "voice-control"
-version = "4.7.11"
+version = "4.7.12"
 dependencies = [
  "block2 0.6.2",
  "cc",

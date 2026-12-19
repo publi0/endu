@@ -3229,15 +3229,11 @@ mod tests {
                 let all = view.recovery_retry_model_choices("", cx);
                 assert_eq!(all[0], RecoveryModelChoice::Current);
                 assert_eq!(
-                    all[1..4]
+                    all[1..3]
                         .iter()
                         .map(|choice| choice.model_id().unwrap())
                         .collect::<Vec<_>>(),
-                    [
-                        "microsoft::MAI-Transcribe-2.5",
-                        "google::gemini-3.5-transcribe",
-                        "deepgram::nova-3",
-                    ]
+                    ["google::gemini-3.5-transcribe", "deepgram::nova-3",]
                 );
                 view.toggle_recovery_model_picker(window, cx);
                 assert!(view.recovery_model_picker.is_some());

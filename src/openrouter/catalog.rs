@@ -111,7 +111,6 @@ fn search_text(text: &str) -> String {
 /// The ids are canonical native model keys; OpenRouter routes are never
 /// implicitly promoted by a vendor name.
 pub const RECOMMENDED_MODELS: &[&str] = &[
-    "microsoft::MAI-Transcribe-2.5",
     "microsoft/mai-transcribe-2.5",
     "google::gemini-3.5-transcribe",
     "deepgram::nova-3",
@@ -635,16 +634,13 @@ mod tests {
             );
             assert!(is_recommended(id));
         }
-        assert_eq!(
-            recommendation_rank("microsoft::MAI-Transcribe-2.5"),
-            Some(0)
-        );
-        assert_eq!(recommendation_rank("microsoft/mai-transcribe-2.5"), Some(1));
+        assert_eq!(recommendation_rank("microsoft/mai-transcribe-2.5"), Some(0));
         assert_eq!(
             recommendation_rank("google::gemini-3.5-transcribe"),
-            Some(2)
+            Some(1)
         );
-        assert_eq!(recommendation_rank("deepgram::nova-3"), Some(3));
+        assert_eq!(recommendation_rank("deepgram::nova-3"), Some(2));
+        assert!(!is_recommended("microsoft::MAI-Transcribe-2.5"));
         assert!(!is_recommended("deepgram::nova-2"));
         assert!(!is_recommended("microsoft/mai-transcribe-2"));
     }
