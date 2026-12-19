@@ -6739,6 +6739,111 @@ mod tests {
     }
 
     #[test]
+    fn corporate_rate_limit_retries_streaming_once_without_a_second_legacy_retry() {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let mut config = config(&["deepgram::nova-3"]);
+        config.transcription.corporate_network_retry = true;
+        config.transcription.trim_silence = false;
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            model: "deepgram::nova-3".into(),
+            ..check(Provider::Deepgram, Transport::Batch, CheckOutcome::Blocked)
+        });
+        let speech = vec![0.1f32; 1_600];
+        let vocabulary = Snapshot::default();
+        let hints = HintPlan::default();
+        let mut calls = Vec::new();
+        let mut sleeps = Vec::new();
+        let result = crate::providers::network_check::with_test_checks(checks, || {
+            let mut progress = Progress::default();
+            Chain {
+                config: &config,
+                vocabulary: &vocabulary,
+                hints: &hints,
+                cancelled: None,
+            }
+            .run(
+                &speech,
+                Duration::ZERO,
+                &mut progress,
+                &mut |_, _| panic!("blocked batch transport must not POST"),
+                &mut |id, _, _, _| {
+                    calls.push(id.to_owned());
+                    if calls.len() == 1 {
+                        Err(streaming::fixture_error(Some(429), false))
+                    } else {
+                        Ok(streaming::LiveResult {
+                            text: "after rate limit".into(),
+                            model: id.into(),
+                            keyword_count: 0,
+                            latency_ms: 10,
+                        })
+                    }
+                },
+                &mut |wait| sleeps.push(wait),
+            )
+        })
+        .unwrap();
+        assert_eq!(result.text, "after rate limit");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(sleeps, [Duration::from_secs(1)]);
+    }
+
+    #[test]
+    fn corporate_permanent_auth_failure_does_not_retry_the_primary() {
+        use crate::providers::network_check::{
+            CheckOutcome, EndpointCheck, NetworkChecks, Transport,
+        };
+        let mut config = config(&["deepgram::nova-3", "openai/gpt-transcribe"]);
+        config.transcription.corporate_network_retry = true;
+        config.transcription.trim_silence = false;
+        let mut checks = NetworkChecks::default();
+        checks.insert(EndpointCheck {
+            model: "deepgram::nova-3".into(),
+            ..check(Provider::Deepgram, Transport::Batch, CheckOutcome::Blocked)
+        });
+        let speech = vec![0.1f32; 1_600];
+        let vocabulary = Snapshot::default();
+        let hints = HintPlan::default();
+        let mut completed_calls = 0;
+        let mut post_calls = 0;
+        let mut sleeps = Vec::new();
+        let result = crate::providers::network_check::with_test_checks(checks, || {
+            let mut progress = Progress::default();
+            Chain {
+                config: &config,
+                vocabulary: &vocabulary,
+                hints: &hints,
+                cancelled: None,
+            }
+            .run(
+                &speech,
+                Duration::ZERO,
+                &mut progress,
+                &mut |_, _| {
+                    post_calls += 1;
+                    (
+                        Ok(response(200, r#"{"text":"fallback after auth"}"#, None)),
+                        Duration::from_millis(10),
+                    )
+                },
+                &mut |_, _, _, _| {
+                    completed_calls += 1;
+                    Err(streaming::fixture_error(Some(401), false))
+                },
+                &mut |wait| sleeps.push(wait),
+            )
+        })
+        .unwrap();
+        assert_eq!(result.text, "fallback after auth");
+        assert_eq!(completed_calls, 1);
+        assert_eq!(post_calls, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
     fn corporate_streaming_only_primary_retries_streaming_once_before_fallback() {
         let mut config = config(&["elevenlabs::scribe_v2_realtime", "openai/gpt-transcribe"]);
         config.transcription.corporate_network_retry = true;

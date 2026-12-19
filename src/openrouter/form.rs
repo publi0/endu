@@ -223,10 +223,11 @@ mod tests {
 
     #[test]
     fn advanced_edits_apply_and_unshown_fields_survive() {
-        let base = Config {
+        let mut base = Config {
             api_key: Some("sk-from-file".into()),
             ..with_models(&["a/one", "b/two"])
         };
+        base.transcription.corporate_network_retry = true;
         let mut form = AdvancedForm::from_config(&base);
         form.attempt_timeout_seconds = " 18 ".into();
         form.temperature = "0,2".into();
@@ -237,6 +238,10 @@ mod tests {
         assert_eq!(config.base_url, "https://proxy.test/api/v1");
         assert_eq!(config.api_key.as_deref(), Some("sk-from-file"));
         assert_eq!(config.transcription.models, ["a/one", "b/two"]);
+        assert!(
+            config.transcription.corporate_network_retry,
+            "advanced form edits preserve the unshown corporate retry choice"
+        );
         form.temperature = " ".into();
         assert_eq!(form.apply(&base).unwrap().transcription.temperature, None);
     }

@@ -702,6 +702,7 @@ mod tests {
         assert_eq!(config.transcription.attempt_timeout_seconds, 12);
         assert_eq!(config.transcription.language, AUTO_LANGUAGE);
         assert!(config.transcription.trim_silence);
+        assert!(!config.transcription.corporate_network_retry);
         assert_eq!(config.base_url, "https://openrouter.ai/api/v1");
     }
 

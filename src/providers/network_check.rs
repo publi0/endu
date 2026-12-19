@@ -234,14 +234,17 @@ impl NetworkChecks {
         checks_path().map_or_else(|_| Self::default(), |path| Self::load_at(&path))
     }
 
-    pub fn load_for_config(config: &Config) -> Self {
+    fn scoped_to_config(self, config: &Config) -> Self {
         let context = context_fingerprint(config);
-        let checks = Self::load_from_disk();
-        if checks.context == context {
-            checks
+        if self.context == context {
+            self
         } else {
             Self::with_context(context)
         }
+    }
+
+    pub fn load_for_config(config: &Config) -> Self {
+        Self::load_from_disk().scoped_to_config(config)
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -814,6 +817,55 @@ mod tests {
         );
         assert!(loaded.failed(Provider::OpenAi, Transport::Batch));
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn unit_tests_never_run_real_endpoint_probes() {
+        let error = check_providers(&Config::default(), &[Provider::Deepgram]).unwrap_err();
+        assert!(error.contains("disabled in unit tests"));
+    }
+
+    #[test]
+    fn checks_stay_scoped_to_the_endpoint_config_and_can_forget_one_provider() {
+        let old = Config::default();
+        let context = context_fingerprint(&old);
+        let mut checks = NetworkChecks::with_context(context.clone());
+        checks.insert(EndpointCheck {
+            provider: Provider::Deepgram,
+            transport: Transport::Batch,
+            model: "deepgram::nova-3".into(),
+            outcome: CheckOutcome::Blocked,
+            latency_ms: 12,
+            checked_at_ms: now_ms(),
+        });
+        checks.insert(EndpointCheck {
+            provider: Provider::OpenAi,
+            transport: Transport::Streaming,
+            model: "openai::gpt-live-transcribe".into(),
+            outcome: CheckOutcome::Ok,
+            latency_ms: 12,
+            checked_at_ms: now_ms(),
+        });
+        let kept = checks.clone().scoped_to_config(&old);
+        assert_eq!(kept, checks);
+        assert!(kept.blocked(Provider::Deepgram, Transport::Batch));
+        let mut moved = old.clone();
+        moved.base_url = "https://proxy.example.test/v1".into();
+        let cleared = checks.clone().scoped_to_config(&moved);
+        assert!(cleared.is_empty());
+        assert_eq!(cleared.context, context_fingerprint(&moved));
+        let mut shortened = checks;
+        shortened.remove_provider(Provider::Deepgram);
+        assert!(
+            shortened
+                .get(Provider::Deepgram, Transport::Batch)
+                .is_none()
+        );
+        assert_eq!(
+            shortened.outcome(Provider::OpenAi, Transport::Streaming),
+            Some(CheckOutcome::Ok),
+            "removing one provider keeps the other provider's results"
+        );
     }
 
     #[test]

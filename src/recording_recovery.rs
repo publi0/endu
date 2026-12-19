@@ -2010,6 +2010,11 @@ mod tests {
                 "was reset",
             ),
             (
+                ErrorKind::Network,
+                "network error: offline connection: SECRET_DO_NOT_PERSIST",
+                "corporate firewall or proxy",
+            ),
+            (
                 ErrorKind::InvalidResponse,
                 "SECRET_DO_NOT_PERSIST",
                 "invalid or empty",

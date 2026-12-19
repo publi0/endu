@@ -838,6 +838,23 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(view.read(cx).config.transcription.corporate_network_retry));
+        // The Check endpoints button is also operable from the keyboard.
+        cx.update(|window, cx| {
+            let handle = view.read(cx).network_check_focus.clone();
+            handle.focus(window, cx);
+            view.update(cx, |view, _| view.network_checks = NetworkChecks::default());
+        });
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("providers-network-checks").is_some());
+        cx.update(|window, cx| {
+            assert!(!view.read(cx).network_checks.checks.is_empty());
+            assert!(view.read(cx).network_check_focus.is_focused(window));
+        });
     }
 
     #[gpui::test]

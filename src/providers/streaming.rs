@@ -2719,6 +2719,9 @@ mod tests {
                 connection.protocol.finishing = true;
                 vec![
                     text(
+                        json!({"type":"Results","is_final":true,"start":1.0,"duration":1.0,"channel":{"alternatives":[{"transcript":"world"}]}}),
+                    ),
+                    text(
                         json!({"type":"Results","is_final":true,"start":0.0,"duration":1.0,"channel":{"alternatives":[{"transcript":"Hello"}]}}),
                     ),
                     text(json!({"type":"Metadata"})),
@@ -2788,7 +2791,12 @@ mod tests {
             Provider::OpenRouter => panic!("OpenRouter is not a streaming provider"),
         };
         connection.transport.reads = reads.into();
-        (connection, "Hello")
+        let expected = if provider == Provider::Deepgram {
+            "Hello world"
+        } else {
+            "Hello"
+        };
+        (connection, expected)
     }
 
     #[test]
