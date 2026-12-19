@@ -340,7 +340,7 @@ impl ProvidersView {
         let edit = |base: &Config| {
             let mut config = base.clone();
             field.set(&mut config, &value);
-            config.microsoft.validate()?;
+            config.microsoft.normalize()?;
             Ok::<_, String>(config)
         };
         let saved = if self.preview {
@@ -370,7 +370,9 @@ impl ProvidersView {
             (
                 MicrosoftField::Batch,
                 t("Resource endpoint"),
-                t("One Azure resource and key for recorded audio and streaming"),
+                t(
+                    "One Azure resource and key for recorded audio and streaming; cognitiveservices or services.ai roots are accepted",
+                ),
             ),
             (
                 MicrosoftField::Streaming,
@@ -854,6 +856,40 @@ mod tests {
         cx.update(|window, cx| {
             assert!(!view.read(cx).network_checks.checks.is_empty());
             assert!(view.read(cx).network_check_focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn microsoft_services_root_in_resource_field_normalizes_on_save(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        cx.update(|cx| cx.bind_keys(crate::text_input::key_bindings()));
+        let (view, cx) = cx.add_window_view(|_, cx| ProvidersView::new(true, cx));
+        cx.simulate_resize(gpui::size(px(760.0), px(2400.0)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let header = cx.debug_bounds("openrouter-advanced").unwrap();
+        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.read(cx).microsoft[0]
+                .focus_handle(cx)
+                .focus(window, cx)
+        });
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("https://mai-publio-centralus.services.ai.azure.com");
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(view.microsoft_errors[0].is_none());
+            assert_eq!(
+                view.config.microsoft.endpoint,
+                "https://mai-publio-centralus.cognitiveservices.azure.com"
+            );
+            assert_eq!(
+                view.microsoft[0].read(cx).text(),
+                "https://mai-publio-centralus.cognitiveservices.azure.com"
+            );
         });
     }
 

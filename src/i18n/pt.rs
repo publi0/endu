@@ -1853,4 +1853,18 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "No transcription text returned",
         "Nenhum texto de transcrição retornado",
     ),
+    ("Recommended", "Recomendado"),
+    ("Other models", "Outros modelos"),
+    (
+        "Enter an HTTPS Azure resource root such as https://name.cognitiveservices.azure.com or https://name.services.ai.azure.com in Providers.",
+        "Informe uma raiz de recurso HTTPS do Azure como https://nome.cognitiveservices.azure.com ou https://nome.services.ai.azure.com em Provedores.",
+    ),
+    (
+        "The Azure resource endpoint is invalid.",
+        "O endpoint do recurso Azure é inválido.",
+    ),
+    (
+        "One Azure resource and key for recorded audio and streaming; cognitiveservices or services.ai roots are accepted",
+        "Um recurso e uma chave Azure para áudio gravado e streaming; raízes cognitiveservices ou services.ai são aceitas",
+    ),
 ];

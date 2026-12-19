@@ -107,6 +107,25 @@ fn search_text(text: &str) -> String {
         .collect()
 }
 
+/// Curated direct models shown first in model selectors, in this order.
+/// The ids are canonical native model keys; OpenRouter routes are never
+/// implicitly promoted by a vendor name.
+pub const RECOMMENDED_MODELS: &[&str] = &[
+    "microsoft::MAI-Transcribe-2.5",
+    "microsoft/mai-transcribe-2.5",
+    "google::gemini-3.5-transcribe",
+    "deepgram::nova-3",
+];
+
+pub fn recommendation_rank(id: &str) -> Option<usize> {
+    let key = crate::providers::ModelRef::parse(id).key();
+    RECOMMENDED_MODELS.iter().position(|model| *model == key)
+}
+
+pub fn is_recommended(id: &str) -> bool {
+    recommendation_rank(id).is_some()
+}
+
 /// Native choices remain available even when the OpenRouter catalog is offline.
 pub fn native_catalog() -> Vec<CatalogModel> {
     crate::providers::native_models()
@@ -603,6 +622,31 @@ mod tests {
                 .iter()
                 .any(|(_, label)| *label == "Live")
         );
+    }
+
+    #[test]
+    fn recommended_models_are_valid_native_models_in_curated_order() {
+        let native = native_catalog();
+        for id in RECOMMENDED_MODELS.iter().filter(|id| id.contains("::")) {
+            assert_eq!(
+                native.iter().filter(|model| model.id == *id).count(),
+                1,
+                "{id} must be a native catalog model"
+            );
+            assert!(is_recommended(id));
+        }
+        assert_eq!(
+            recommendation_rank("microsoft::MAI-Transcribe-2.5"),
+            Some(0)
+        );
+        assert_eq!(recommendation_rank("microsoft/mai-transcribe-2.5"), Some(1));
+        assert_eq!(
+            recommendation_rank("google::gemini-3.5-transcribe"),
+            Some(2)
+        );
+        assert_eq!(recommendation_rank("deepgram::nova-3"), Some(3));
+        assert!(!is_recommended("deepgram::nova-2"));
+        assert!(!is_recommended("microsoft/mai-transcribe-2"));
     }
 
     #[test]

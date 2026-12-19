@@ -156,6 +156,7 @@ impl AppWindow {
         {
             choices.push(RecoveryModelChoice::Current);
         }
+        let mut models = Vec::new();
         for model in catalog {
             let parsed = crate::providers::ModelRef::parse(&model.id);
             if !available.contains(&parsed.provider) {
@@ -172,13 +173,18 @@ impl AppWindow {
                 || provider.to_lowercase().contains(&needle)
                 || parsed.provider.id().contains(&needle)
             {
-                choices.push(RecoveryModelChoice::Model {
+                models.push(RecoveryModelChoice::Model {
                     id: model.id,
                     name: model.name,
                     provider,
                 });
             }
         }
+        models.sort_by_key(|choice| {
+            crate::openrouter::catalog::recommendation_rank(choice.model_id().unwrap_or(""))
+                .unwrap_or(usize::MAX)
+        });
+        choices.extend(models);
         choices
     }
 
@@ -289,9 +295,28 @@ impl AppWindow {
         let query = picker.search.read(cx).text().to_owned();
         let choices = self.recovery_retry_model_choices(&query, cx);
         let highlight = picker.highlight.min(choices.len().saturating_sub(1));
+        let has_recommended = choices.iter().any(|choice| {
+            choice
+                .model_id()
+                .is_some_and(crate::openrouter::catalog::is_recommended)
+        });
+        let first_recommended = choices.iter().position(|choice| {
+            choice
+                .model_id()
+                .is_some_and(crate::openrouter::catalog::is_recommended)
+        });
+        let first_other = choices.iter().position(|choice| match choice {
+            RecoveryModelChoice::Current => false,
+            RecoveryModelChoice::Model { id, .. } => {
+                !crate::openrouter::catalog::is_recommended(id)
+            }
+        });
         let rows = choices.into_iter().enumerate().map(|(index, choice)| {
             let selected = choice.model_id() == self.recovery_retry_model.as_deref();
             let highlighted = index == highlight;
+            let recommended = choice
+                .model_id()
+                .is_some_and(crate::openrouter::catalog::is_recommended);
             let (title, subtitle) = match &choice {
                 RecoveryModelChoice::Current => (
                     t("Current models").to_owned(),
@@ -302,7 +327,7 @@ impl AppWindow {
                 }
             };
             let selected_id = choice.model_id().map(str::to_owned);
-            div()
+            let row = div()
                 .id(("recovery-model-choice", index))
                 .w_full()
                 .flex_none()
@@ -324,10 +349,21 @@ impl AppWindow {
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(rgb(if selected { TEXT } else { TEXT_SOFT }))
-                                .truncate()
-                                .child(title),
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(if selected { TEXT } else { TEXT_SOFT }))
+                                        .truncate()
+                                        .child(title),
+                                )
+                                .when(recommended, |line| {
+                                    line.child(crate::desktop_ui::recommended_badge())
+                                }),
                         )
                         .child(
                             div()
@@ -349,7 +385,30 @@ impl AppWindow {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.select_recovery_model(selected_id.clone(), window, cx);
-                }))
+                }));
+            crate::desktop_ui::layout_item(div())
+                .w_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .when(
+                    has_recommended && Some(index) == first_recommended,
+                    |wrapper| {
+                        wrapper.child(crate::desktop_ui::picker_section_header(
+                            "Recommended",
+                            "recovery-model-group-recommended",
+                        ))
+                    },
+                )
+                .when(has_recommended && Some(index) == first_other, |wrapper| {
+                    wrapper
+                        .child(crate::desktop_ui::picker_section_divider())
+                        .child(crate::desktop_ui::picker_section_header(
+                            "Other models",
+                            "recovery-model-group-other",
+                        ))
+                })
+                .child(row)
         });
         let rows: Vec<_> = rows.collect();
         let empty = rows.is_empty();

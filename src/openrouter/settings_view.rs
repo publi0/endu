@@ -15,8 +15,9 @@ use super::form::{self, AdvancedForm, MODEL_SLOTS};
 use super::{Config, KeyStatus};
 use crate::desktop_ui::{
     ACCENT, FAINT, LINE, MUTED, NEGATIVE, SURFACE, SURFACE_HOVER, SURFACE_SELECTED, TEXT,
-    TEXT_SOFT, compact_button, disclosure_button, picker_open_key, picker_popup, rgb,
-    settings_panel, settings_row, settings_section_label,
+    TEXT_SOFT, compact_button, disclosure_button, picker_open_key, picker_popup,
+    picker_section_divider, picker_section_header, recommended_badge, rgb, settings_panel,
+    settings_row, settings_section_label,
 };
 use crate::i18n::t;
 use crate::providers::{Provider, keys};
@@ -944,6 +945,8 @@ impl OpenRouterSettings {
             choices.insert(0, PickerChoice::Custom(current.clone()));
         }
         choices
+            .sort_by_key(|choice| catalog::recommendation_rank(choice.id()).unwrap_or(usize::MAX));
+        choices
     }
 
     fn choose_model(&mut self, slot: usize, model: Option<String>, cx: &mut Context<Self>) -> bool {
@@ -1597,6 +1600,12 @@ impl OpenRouterSettings {
         };
         let choices = self.picker_choices(cx);
         let highlight = picker.highlight.min(choices.len().saturating_sub(1));
+        let has_recommended = choices
+            .iter()
+            .any(|choice| catalog::is_recommended(choice.id()));
+        let first_other = choices
+            .iter()
+            .position(|choice| !catalog::is_recommended(choice.id()));
         let status: Option<AnyElement> = if self.available_providers.is_empty() {
             Some(
                 picker_note(t("Add a provider key in Providers to choose models."))
@@ -1645,6 +1654,7 @@ impl OpenRouterSettings {
         let rows = choices.into_iter().enumerate().map(|(index, choice)| {
             let selected = current == Some(choice.id());
             let highlighted = index == highlight;
+            let recommended = catalog::is_recommended(choice.id());
             let (title, subtitle) = match &choice {
                 PickerChoice::Catalog(model) => (
                     model.name.clone(),
@@ -1668,7 +1678,7 @@ impl OpenRouterSettings {
                 format!("model-option-capabilities-{index}"),
             );
             let id = choice.id().to_owned();
-            div()
+            let row = div()
                 .id(("openrouter-model-choice", index))
                 .debug_selector(move || format!("model-option-row-{index}"))
                 .w_full()
@@ -1692,10 +1702,19 @@ impl OpenRouterSettings {
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(rgb(if selected { TEXT } else { TEXT_SOFT }))
-                                .truncate()
-                                .child(title),
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(if selected { TEXT } else { TEXT_SOFT }))
+                                        .truncate()
+                                        .child(title),
+                                )
+                                .when(recommended, |line| line.child(recommended_badge())),
                         )
                         .child(
                             div()
@@ -1720,7 +1739,27 @@ impl OpenRouterSettings {
                     if this.choose_model(slot, Some(id.clone()), cx) {
                         this.model_focus[slot].focus(window, cx);
                     }
-                }))
+                }));
+            crate::desktop_ui::layout_item(div())
+                .w_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .when(index == 0 && has_recommended, |wrapper| {
+                    wrapper.child(picker_section_header(
+                        "Recommended",
+                        "model-picker-group-recommended",
+                    ))
+                })
+                .when(has_recommended && Some(index) == first_other, |wrapper| {
+                    wrapper
+                        .child(picker_section_divider())
+                        .child(picker_section_header(
+                            "Other models",
+                            "model-picker-group-other",
+                        ))
+                })
+                .child(row)
         });
         div()
             .id("openrouter-model-picker")
@@ -2093,6 +2132,7 @@ fn picker_choices(
     if looks_like_id && !catalog.iter().any(|model| model.id == query) {
         choices.push(PickerChoice::Custom(query.to_owned()));
     }
+    choices.sort_by_key(|choice| catalog::recommendation_rank(choice.id()).unwrap_or(usize::MAX));
     choices
 }
 
@@ -2170,6 +2210,94 @@ impl Render for OpenRouterSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn recommended_models_lead_picker_and_survive_search_filtering(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| OpenRouterSettings::new(false, true, cx));
+        cx.simulate_resize(gpui::size(px(760.0), px(1800.0)));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.set_available_providers(
+                    vec![Provider::Microsoft, Provider::Google, Provider::Deepgram],
+                    cx,
+                );
+                view.open_picker(0, window, cx);
+                let ids = |view: &OpenRouterSettings, cx: &gpui::App| -> Vec<String> {
+                    view.picker_choices(cx)
+                        .into_iter()
+                        .map(|choice| choice.id().to_owned())
+                        .collect()
+                };
+                let choices = ids(view, cx);
+                assert_eq!(
+                    &choices[..3],
+                    [
+                        "microsoft::MAI-Transcribe-2.5",
+                        "google::gemini-3.5-transcribe",
+                        "deepgram::nova-3",
+                    ]
+                );
+                assert!(choices[3..].iter().all(|id| !catalog::is_recommended(id)));
+                let search = view.picker.as_ref().unwrap().search.clone();
+                search.update(cx, |input, cx| input.set_text("nova", cx));
+                assert_eq!(ids(view, cx), ["deepgram::nova-3", "deepgram::nova-2"]);
+                search.update(cx, |input, cx| input.set_text("gemini", cx));
+                let choices = ids(view, cx);
+                assert_eq!(choices[0], "google::gemini-3.5-transcribe");
+                assert!(choices.len() >= 2 && choices[1..].iter().all(|id| id != &choices[0]));
+                search.update(cx, |input, cx| input.set_text("", cx));
+                view.set_available_providers(vec![Provider::Deepgram], cx);
+                let choices = ids(view, cx);
+                assert_eq!(choices, ["deepgram::nova-3", "deepgram::nova-2"]);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("model-picker-group-recommended").is_some());
+        assert!(cx.debug_bounds("model-picker-group-other").is_some());
+        let picker = cx.debug_bounds("openrouter-model-picker").unwrap();
+        let header = cx.debug_bounds("model-picker-group-recommended").unwrap();
+        assert!(header.right() <= picker.right() + px(1.0));
+    }
+
+    #[gpui::test]
+    fn openrouter_mai_route_joins_recommended_group_when_catalog_loaded(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| OpenRouterSettings::new(false, true, cx));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.catalog = CatalogState::Loaded(vec![CatalogModel {
+                    id: "microsoft/mai-transcribe-2.5".into(),
+                    name: "MAI-Transcribe 2.5".into(),
+                    provider: "OpenRouter · Microsoft".into(),
+                }]);
+                view.set_available_providers(
+                    vec![
+                        Provider::Microsoft,
+                        Provider::OpenRouter,
+                        Provider::Google,
+                        Provider::Deepgram,
+                    ],
+                    cx,
+                );
+                view.open_picker(0, window, cx);
+                let ids: Vec<_> = view
+                    .picker_choices(cx)
+                    .into_iter()
+                    .map(|choice| choice.id().to_owned())
+                    .collect();
+                assert_eq!(
+                    &ids[..4],
+                    [
+                        "microsoft::MAI-Transcribe-2.5",
+                        "microsoft/mai-transcribe-2.5",
+                        "google::gemini-3.5-transcribe",
+                        "deepgram::nova-3",
+                    ]
+                );
+            })
+        });
+    }
 
     #[gpui::test]
     fn feature_search_combines_terms_without_bypassing_provider_keys(

@@ -19,11 +19,15 @@ impl MicrosoftConfig {
         self.deployment.is_empty()
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        for (endpoint, streaming) in [(&self.endpoint, false), (&self.streaming_endpoint, true)] {
-            if !endpoint.is_empty() {
-                resource_root(endpoint, streaming)?;
-            }
+    /// Canonicalize either accepted Azure root for each field: recorded audio
+    /// and shared Speech streaming use the cognitive-services host, while a
+    /// Foundry Realtime deployment uses the services.ai host.
+    pub fn normalize(&mut self) -> Result<(), String> {
+        if !self.endpoint.is_empty() {
+            self.endpoint = canonical_root(&self.endpoint, false)?;
+        }
+        if !self.streaming_endpoint.is_empty() {
+            self.streaming_endpoint = canonical_root(&self.streaming_endpoint, true)?;
         }
         if self.deployment.len() > 128
             || !self
@@ -38,24 +42,41 @@ impl MicrosoftConfig {
         }
         Ok(())
     }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.clone().normalize()
+    }
 }
 
-fn resource_root(value: &str, streaming: bool) -> Result<Url, String> {
+fn canonical_root(value: &str, streaming: bool) -> Result<String, String> {
+    let (resource, _) = parse_resource_root(value)?;
     let suffix = if streaming {
         ".services.ai.azure.com"
     } else {
         ".cognitiveservices.azure.com"
     };
-    let message = tf!(
-        "Enter an HTTPS Azure resource root ending in {suffix} in Providers.",
-        suffix = suffix
-    );
+    Ok(format!("https://{resource}{suffix}"))
+}
+
+fn parse_resource_root(value: &str) -> Result<(String, bool), String> {
+    let message = t(
+        "Enter an HTTPS Azure resource root such as https://name.cognitiveservices.azure.com or https://name.services.ai.azure.com in Providers.",
+    )
+    .to_owned();
     // Reject URL normalization tricks before parsing, and require one Azure resource label.
     if value.len() > 512 || value.contains('\\') || value.chars().any(char::is_whitespace) {
         return Err(message);
     }
     let parsed = Url::parse(value).map_err(|_| message.clone())?;
-    let resource = parsed.host_str().and_then(|host| host.strip_suffix(suffix));
+    let host = parsed.host_str().ok_or_else(|| message.clone())?;
+    let (resource, services_ai) =
+        if let Some(resource) = host.strip_suffix(".cognitiveservices.azure.com") {
+            (resource, false)
+        } else if let Some(resource) = host.strip_suffix(".services.ai.azure.com") {
+            (resource, true)
+        } else {
+            return Err(message);
+        };
     if parsed.scheme() != "https"
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -63,17 +84,22 @@ fn resource_root(value: &str, streaming: bool) -> Result<Url, String> {
         || parsed.query().is_some()
         || parsed.fragment().is_some()
         || parsed.path() != "/"
-        || !resource.is_some_and(|r| {
-            !r.is_empty()
-                && r.len() <= 63
-                && !r.starts_with('-')
-                && !r.ends_with('-')
-                && r.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        })
+        || !(!resource.is_empty()
+            && resource.len() <= 63
+            && !resource.starts_with('-')
+            && !resource.ends_with('-')
+            && resource
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-'))
     {
         return Err(message);
     }
-    Ok(parsed)
+    Ok((resource.to_owned(), services_ai))
+}
+
+fn resource_root(value: &str, streaming: bool) -> Result<Url, String> {
+    let canonical = canonical_root(value, streaming)?;
+    Url::parse(&canonical).map_err(|_| t("The Azure resource endpoint is invalid.").to_owned())
 }
 
 /// Generates a 32-hex-char RFC 4122 v4 request identifier for Azure Speech.
@@ -387,7 +413,40 @@ mod tests {
         }
         assert!(resource_root("https://fixture.cognitiveservices.azure.com/", false).is_ok());
         assert!(resource_root("https://fixture.services.ai.azure.com", true).is_ok());
-        assert!(resource_root("https://fixture.services.ai.azure.com", false).is_err());
+        assert_eq!(
+            resource_root("https://fixture.services.ai.azure.com", false)
+                .unwrap()
+                .host_str(),
+            Some("fixture.cognitiveservices.azure.com"),
+            "pasting a Foundry root in the resource field uses its batch/Speech host"
+        );
+        assert_eq!(
+            resource_root("https://fixture.cognitiveservices.azure.com", true)
+                .unwrap()
+                .host_str(),
+            Some("fixture.services.ai.azure.com")
+        );
+        assert!(resource_root("https://fixture.services.ai.azure.com.evil.test", false).is_err());
+    }
+
+    #[test]
+    fn microsoft_config_normalizes_services_roots_when_saving() {
+        let mut config = MicrosoftConfig {
+            endpoint: "https://mai-publio-centralus.services.ai.azure.com".into(),
+            streaming_endpoint: "https://mai-publio-centralus.cognitiveservices.azure.com".into(),
+            deployment: "MAI-Transcribe-2-Streaming".into(),
+        };
+        config.normalize().unwrap();
+        assert_eq!(
+            config.endpoint,
+            "https://mai-publio-centralus.cognitiveservices.azure.com"
+        );
+        assert_eq!(
+            config.streaming_endpoint,
+            "https://mai-publio-centralus.services.ai.azure.com"
+        );
+        config.endpoint = "https://mai-publio-centralus.services.ai.azure.com.evil.test".into();
+        assert!(config.normalize().is_err());
     }
 
     #[test]
@@ -398,6 +457,12 @@ mod tests {
         assert!(microsoft_endpoint(&old, false).is_err());
         assert!(microsoft_endpoint(&old, true).is_err());
         let mut config = old;
+        config.microsoft.endpoint = "https://fixture.services.ai.azure.com".into();
+        assert_eq!(
+            microsoft_endpoint(&config, false).unwrap().host_str(),
+            Some("fixture.cognitiveservices.azure.com"),
+            "a pasted services.ai root still resolves the batch/Speech endpoint"
+        );
         config.microsoft.endpoint = "https://fixture.cognitiveservices.azure.com".into();
         assert!(microsoft_endpoint(&config, false).is_ok());
         config.microsoft.streaming_endpoint = "https://fixture.services.ai.azure.com".into();

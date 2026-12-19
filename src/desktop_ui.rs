@@ -1212,6 +1212,46 @@ pub(crate) fn settings_subsection_label(label: &'static str) -> AnyElement {
         .into_any_element()
 }
 
+/// Compact accent pill marking a curated model in selectors.
+pub(crate) fn recommended_badge() -> Div {
+    div()
+        .flex_none()
+        .px(px(6.0))
+        .py(px(1.0))
+        .rounded_full()
+        .bg(rgb(ACCENT_SOFT))
+        .text_size(px(8.5))
+        .line_height(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(ACCENT))
+        .child(crate::i18n::t("Recommended"))
+}
+
+/// Muted group heading inside a model search popup.
+pub(crate) fn picker_section_header(label: &'static str, selector: &'static str) -> Div {
+    div()
+        .debug_selector(move || selector.into())
+        .w_full()
+        .flex_none()
+        .px_2()
+        .pt_2()
+        .pb_1()
+        .text_size(px(9.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(MUTED))
+        .child(crate::i18n::t(label).to_uppercase())
+}
+
+pub(crate) fn picker_section_divider() -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .mx_2()
+        .my_1()
+        .h(px(1.0))
+        .bg(rgb(ThemeColor::Divider))
+}
+
 /// The chevron and label of a collapsible section. The caller owns focus,
 /// clicks and keys; the header only highlights its own label, never the row.
 pub(crate) fn disclosure_header(label: &'static str, detail: &'static str, open: bool) -> Div {
