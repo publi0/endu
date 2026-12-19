@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::{ModelRef, Provider, options};
 
 pub const CHECKS_FILE: &str = "provider_network.json";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_FILE_BYTES: u64 = 128 * 1024;
 const MAX_CHECKS: usize = 64;
 /// Bound one on-demand run across all configured providers.
@@ -48,6 +48,7 @@ pub enum CheckOutcome {
     Blocked,
     Auth,
     Unavailable,
+    Empty,
     Network,
 }
 
@@ -62,6 +63,7 @@ impl CheckOutcome {
             Self::Blocked => t("Blocked by network or proxy"),
             Self::Auth => t("Key rejected"),
             Self::Unavailable => t("Endpoint or model unavailable"),
+            Self::Empty => t("No transcription text returned"),
             Self::Network => t("Network error"),
         }
     }
@@ -432,11 +434,22 @@ fn fixture_samples() -> Option<Vec<f32>> {
     {
         return None;
     }
-    let samples: Vec<f32> = reader
+    let speech: Vec<f32> = reader
         .samples::<i16>()
         .map(|sample| sample.ok().map(|value| f32::from(value) / 32768.0))
         .collect::<Option<_>>()?;
-    (!samples.is_empty()).then_some(samples)
+    if speech.is_empty() {
+        return None;
+    }
+    // Some streaming providers (notably Deepgram with endpointing disabled)
+    // discard speech that starts at sample zero; pad both ends with 250 ms of
+    // silence so probes test the endpoint instead of the fixture's edge.
+    const PAD: usize = 4_000;
+    let mut samples = Vec::with_capacity(speech.len() + PAD * 2);
+    samples.resize(PAD, 0.0);
+    samples.extend(speech);
+    samples.resize(samples.len() + PAD, 0.0);
+    Some(samples)
 }
 
 fn now_ms() -> u64 {
@@ -477,27 +490,13 @@ pub fn check_providers(config: &Config, providers: &[Provider]) -> Result<Networ
                         Err(outcome) => outcome,
                     }
                 }
-                Transport::Streaming => {
-                    match super::streaming::probe_completed(
-                        &probe,
-                        &model,
-                        &samples,
-                        &crate::vocabulary::Snapshot::default(),
-                        timeout,
-                    ) {
-                        Ok(result) if !result.text.trim().is_empty() => CheckOutcome::Ok,
-                        Ok(_) => CheckOutcome::Unavailable,
-                        Err(error) => {
-                            let live = error.downcast_ref::<super::streaming::LiveError>();
-                            match live.and_then(|error| error.status) {
-                                Some(status) => outcome_from_live_status(status),
-                                None => live.map_or(CheckOutcome::Network, |error| {
-                                    live_outcome(error.error_kind)
-                                }),
-                            }
-                        }
-                    }
-                }
+                Transport::Streaming => streaming_probe_outcome(super::streaming::probe_completed(
+                    &probe,
+                    &model,
+                    &samples,
+                    &crate::vocabulary::Snapshot::default(),
+                    timeout,
+                )),
             }
         };
         checks.insert(EndpointCheck {
@@ -513,6 +512,24 @@ pub fn check_providers(config: &Config, providers: &[Provider]) -> Result<Networ
         .save()
         .map_err(|error| format!("{}: {error}", t("Could not save network check results.")))?;
     Ok(checks)
+}
+
+fn streaming_probe_outcome(
+    result: color_eyre::Result<super::streaming::LiveResult>,
+) -> CheckOutcome {
+    match result {
+        Ok(result) if !result.text.trim().is_empty() => CheckOutcome::Ok,
+        Ok(_) => CheckOutcome::Empty,
+        Err(error) => {
+            let live = error.downcast_ref::<super::streaming::LiveError>();
+            match live.and_then(|error| error.status) {
+                Some(status) => outcome_from_live_status(status),
+                None => live.map_or(CheckOutcome::Network, |error| {
+                    live_outcome(error.error_kind)
+                }),
+            }
+        }
+    }
 }
 
 /// Whether a recorded clip should go over the model's WebSocket instead of
@@ -656,10 +673,55 @@ mod tests {
     }
 
     #[test]
+    fn streaming_probe_maps_empty_text_separately_and_classifies_errors() {
+        let live = |text: &str| {
+            Ok(super::super::streaming::LiveResult {
+                text: text.into(),
+                model: "deepgram::nova-3".into(),
+                keyword_count: 0,
+                latency_ms: 10,
+            })
+        };
+        assert_eq!(streaming_probe_outcome(live("ok")), CheckOutcome::Ok);
+        assert_eq!(streaming_probe_outcome(live("  \n")), CheckOutcome::Empty);
+        assert_eq!(
+            streaming_probe_outcome(Err(super::super::streaming::fixture_error(
+                Some(401),
+                false
+            ))),
+            CheckOutcome::Auth
+        );
+        assert_eq!(
+            streaming_probe_outcome(Err(super::super::streaming::fixture_error(
+                Some(403),
+                false
+            ))),
+            CheckOutcome::Blocked
+        );
+        assert_eq!(
+            streaming_probe_outcome(Err(super::super::streaming::fixture_error(
+                Some(503),
+                false
+            ))),
+            CheckOutcome::Unavailable
+        );
+        assert_eq!(
+            streaming_probe_outcome(Err(color_eyre::eyre::eyre!("other"))),
+            CheckOutcome::Network
+        );
+    }
+
+    #[test]
     fn bundled_probe_clip_is_a_usable_16khz_mono_sample() {
         let samples = fixture_samples().expect("bundled probe clip");
         assert!(samples.len() > 16_000);
         assert!(samples.iter().any(|sample| sample.abs() > 0.01));
+        assert!(samples[..4_000].iter().all(|sample| *sample == 0.0));
+        assert!(
+            samples[samples.len() - 4_000..]
+                .iter()
+                .all(|sample| *sample == 0.0)
+        );
     }
 
     #[test]
@@ -690,6 +752,12 @@ mod tests {
         assert_eq!(
             live_outcome(ErrorKind::InvalidResponse),
             CheckOutcome::Unavailable
+        );
+        assert!(!CheckOutcome::Empty.usable());
+        assert!(
+            CheckOutcome::Empty
+                .label()
+                .contains("No transcription text")
         );
     }
 

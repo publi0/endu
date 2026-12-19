@@ -1846,4 +1846,8 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Tests every provider with a saved key using the bundled synthetic clip (about two seconds of audio). Results stay on this computer until you check again or an endpoint changes, and never change your models.",
         "Prueba todos los proveedores con clave guardada usando el audio sintético incluido (unos dos segundos). Los resultados se quedan en este equipo hasta que vuelvas a verificar o cambie un endpoint, y nunca cambian tus modelos.",
     ),
+    (
+        "No transcription text returned",
+        "No se devolvió texto de transcripción",
+    ),
 ];
