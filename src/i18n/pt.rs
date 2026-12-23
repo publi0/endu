@@ -1888,4 +1888,19 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "One Azure resource and key for recorded audio and streaming; cognitiveservices or services.ai roots are accepted",
         "Um recurso e uma chave Azure para áudio gravado e streaming; raízes cognitiveservices ou services.ai são aceitas",
     ),
+    ("Upload size", "Tamanho do envio"),
+    ("Mixed", "Misto"),
+    (
+        "{format} · {percent}% smaller than {original} WAV",
+        "{format} · {percent}% menor que {original} em WAV",
+    ),
+    ("{format} · not compressed", "{format} · sem compressão"),
+    (
+        "{format} · {size} file · {percent}% smaller than {original} WAV · {request} request",
+        "Arquivo {format} · {size} · {percent}% menor que {original} em WAV · requisição de {request}",
+    ),
+    (
+        "{format} · {size} file · not compressed · {request} request",
+        "Arquivo {format} · {size} · sem compressão · requisição de {request}",
+    ),
 ];

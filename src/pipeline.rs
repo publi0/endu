@@ -1947,6 +1947,7 @@ mod tests {
                     error: None,
                     cost_usd: None,
                     estimated_cost_usd: None,
+                    upload: None,
                 }],
                 ..StepReport::default()
             };

@@ -14,7 +14,9 @@ use super::http_pool::{AGENT, HttpPool, POOL_IDLE, origin};
 use super::pricing::{self, Billing};
 use super::{ModelOptions, ModelRef, Provider, keys, streaming};
 use crate::openrouter::http::Response;
-use crate::openrouter::report::{AudioTrim, ExecutionReport, StepReport};
+use crate::openrouter::report::{
+    AudioTrim, ExecutionReport, StepReport, UploadFormat, UploadReport,
+};
 use crate::openrouter::stats::{
     self, AttemptSample, DictationTelemetry, ErrorKind, Failure, ModelLatency, RequestMode, Sample,
 };
@@ -135,6 +137,8 @@ struct Request {
     keyword_count: usize,
     /// The body carries the Ogg Opus encoding rather than the WAV.
     opus: bool,
+    /// Encoded audio payload bytes attached to the request body.
+    audio_bytes: usize,
 }
 
 /// The clip offered to a request: always the WAV, plus its Ogg Opus encoding
@@ -409,6 +413,7 @@ fn request(
         keywords(model, vocabulary)
     };
     let audio = audio.for_model(model);
+    let audio_bytes = audio.bytes().len();
     match model.provider {
         Provider::OpenRouter => {
             let mut body = json!({ "model": model.model, "input_audio": {"data": encode_base64(audio.bytes()), "format": if audio.is_opus() { "ogg" } else { "wav" }} });
@@ -430,6 +435,7 @@ fn request(
                 body: body.to_string().into_bytes(),
                 keyword_count: count,
                 opus: audio.is_opus(),
+                audio_bytes,
             })
         }
         Provider::OpenAi => {
@@ -473,6 +479,7 @@ fn request(
                 body,
                 keyword_count: count,
                 opus: audio.is_opus(),
+                audio_bytes,
             })
         }
         Provider::Deepgram => {
@@ -500,6 +507,7 @@ fn request(
                 body: audio.bytes().to_vec(),
                 keyword_count: terms.len(),
                 opus: audio.is_opus(),
+                audio_bytes,
             })
         }
         Provider::ElevenLabs => {
@@ -521,6 +529,7 @@ fn request(
                 body,
                 keyword_count: terms.len(),
                 opus: audio.is_opus(),
+                audio_bytes,
             })
         }
         Provider::Microsoft => {
@@ -550,6 +559,7 @@ fn request(
                 body,
                 keyword_count: terms.len(),
                 opus: audio.is_opus(),
+                audio_bytes,
             })
         }
         Provider::Grok => {
@@ -576,6 +586,7 @@ fn request(
                 body,
                 keyword_count: terms.len(),
                 opus: audio.is_opus(),
+                audio_bytes,
             })
         }
         Provider::Meta => {
@@ -593,6 +604,7 @@ fn request(
                 body,
                 keyword_count: terms.len(),
                 opus: audio.is_opus(),
+                audio_bytes,
             })
         }
         Provider::Google => {
@@ -626,6 +638,7 @@ fn request(
                 body: body.to_string().into_bytes(),
                 keyword_count: terms.len(),
                 opus: audio.is_opus(),
+                audio_bytes,
             })
         }
     }
@@ -1321,6 +1334,26 @@ impl Progress {
         );
     }
 
+    /// Reports a recorded-audio HTTP upload with its actual byte sizes.
+    fn recorded_execution(
+        &mut self,
+        model: ModelRef<'_>,
+        keyword_count: usize,
+        success: bool,
+        cost_usd: Option<f64>,
+        upload: &UploadReport,
+    ) {
+        self.execution_record(
+            model,
+            false,
+            keyword_count,
+            success,
+            cost_usd,
+            RequestMode::Recorded,
+            Some(upload.clone()),
+        );
+    }
+
     /// Reports the execution as live/recorded capture while pricing a
     /// completed-audio WebSocket at the provider's streaming rate.
     fn execution_with_pricing(
@@ -1331,6 +1364,28 @@ impl Progress {
         success: bool,
         cost_usd: Option<f64>,
         pricing_mode: RequestMode,
+    ) {
+        self.execution_record(
+            model,
+            streaming,
+            keyword_count,
+            success,
+            cost_usd,
+            pricing_mode,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execution_record(
+        &mut self,
+        model: ModelRef<'_>,
+        streaming: bool,
+        keyword_count: usize,
+        success: bool,
+        cost_usd: Option<f64>,
+        pricing_mode: RequestMode,
+        upload: Option<UploadReport>,
     ) {
         self.executions.push(ExecutionReport {
             provider: model.provider.id().into(),
@@ -1347,6 +1402,7 @@ impl Progress {
                 success,
                 cost_usd,
             ),
+            upload,
         });
     }
     /// Only successful requests without a reported cost are estimated: a
@@ -1941,6 +1997,16 @@ impl Chain<'_> {
                     }
                     return Ok(merge_successes(parts));
                 }
+                let upload_report = UploadReport {
+                    format: if request.opus {
+                        UploadFormat::Opus
+                    } else {
+                        UploadFormat::Wav
+                    },
+                    bytes: request.audio_bytes as u64,
+                    original_bytes: 44u64.saturating_add((samples.len() as u64).saturating_mul(2)),
+                    request_bytes: request.body.len() as u64,
+                };
                 let (response, latency) = send(&request, timeout);
                 spent = spent.saturating_add(latency);
                 check_cancelled(self.cancelled)?;
@@ -1961,7 +2027,13 @@ impl Chain<'_> {
                                         || fallback_retry_count > 0,
                                 );
                                 progress.telemetry.used_fallback |= model_index > 0;
-                                progress.execution(model, false, request.keyword_count, true, cost);
+                                progress.recorded_execution(
+                                    model,
+                                    request.keyword_count,
+                                    true,
+                                    cost,
+                                    &upload_report,
+                                );
                                 if opus_unconfirmed {
                                     remember_opus_rejection(id);
                                 } else if request.opus {
@@ -1987,12 +2059,12 @@ impl Chain<'_> {
                                         || opus_retried
                                         || fallback_retry_count > 0,
                                 );
-                                progress.execution(
+                                progress.recorded_execution(
                                     model,
-                                    false,
                                     request.keyword_count,
                                     false,
                                     cost,
+                                    &upload_report,
                                 );
                                 progress.fail(
                                     id,
@@ -2047,7 +2119,13 @@ impl Chain<'_> {
                                 || opus_retried
                                 || fallback_retry_count > 0,
                         );
-                        progress.execution(model, false, request.keyword_count, false, cost);
+                        progress.recorded_execution(
+                            model,
+                            request.keyword_count,
+                            false,
+                            cost,
+                            &upload_report,
+                        );
                         if response.status == 401 {
                             keys::invalidate(model.provider);
                         }
@@ -2159,7 +2237,13 @@ impl Chain<'_> {
                                     || fallback_retry_count > 0,
                             );
                         }
-                        progress.execution(model, false, keyword_count, false, None);
+                        progress.recorded_execution(
+                            model,
+                            keyword_count,
+                            false,
+                            None,
+                            &upload_report,
+                        );
                         progress.fail(
                             id,
                             kind,
@@ -3106,6 +3190,7 @@ mod tests {
             body: b"RIFF".to_vec(),
             keyword_count: 0,
             opus: false,
+            audio_bytes: 4,
         }
     }
 
@@ -3580,6 +3665,7 @@ mod tests {
             body: Vec::new(),
             keyword_count: 0,
             opus,
+            audio_bytes: 0,
         };
         let rejected =
             |opus, status, body: &str| opus_rejected(&request(opus), &response(status, body, None));
@@ -5441,6 +5527,7 @@ mod tests {
                 body: b"{}".to_vec(),
                 keyword_count: 0,
                 opus: false,
+                audio_bytes: 0,
             };
             let error = send(&request, &config, Duration::from_secs(1), None).unwrap_err();
             assert_eq!(
@@ -5464,6 +5551,7 @@ mod tests {
                 body: b"{}".to_vec(),
                 keyword_count: 0,
                 opus: false,
+                audio_bytes: 0,
             };
             let error = send(&request, &config, Duration::from_secs(1), None).unwrap_err();
             assert_eq!(
@@ -6314,6 +6402,7 @@ mod tests {
             body: b"{}".to_vec(),
             keyword_count: 2,
             opus: false,
+            audio_bytes: 0,
         };
         let pool = HttpPool::new();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -7098,6 +7187,42 @@ mod tests {
         .unwrap();
         assert_eq!(result.text, "one two");
         assert_eq!(meta_bodies.len(), 2);
+        use_encoder(false);
+    }
+
+    #[test]
+    fn recorded_requests_store_upload_sizes_for_history() {
+        use_encoder(true);
+        take_samples();
+        let config = telemetry_config(&["openai::gpt-transcribe"]);
+        let result = transcribe_configured(
+            &[0.1; 1_600],
+            &Snapshot::default(),
+            None,
+            &config,
+            &mut |request, _| {
+                let status = if request.opus { 415 } else { 200 };
+                (
+                    Ok(response(status, r#"{"text":"done"}"#, None)),
+                    Duration::from_millis(10),
+                )
+            },
+            &mut |_, _, _, _| panic!("batch only"),
+            &mut |_| panic!("no retry"),
+        )
+        .unwrap();
+        let executions = result.report.unwrap().executions;
+        assert_eq!(executions.len(), 2);
+        let opus = executions[0].upload.as_ref().unwrap();
+        assert_eq!(opus.format, UploadFormat::Opus);
+        assert_eq!(opus.bytes, b"OggS_FAKE_1".len() as u64);
+        assert_eq!(opus.original_bytes, 44 + 1_600 * 2);
+        assert!(opus.request_bytes > opus.bytes);
+        let wav = executions[1].upload.as_ref().unwrap();
+        assert_eq!(wav.format, UploadFormat::Wav);
+        assert_eq!(wav.bytes, wav.original_bytes);
+        assert!(wav.request_bytes > wav.bytes);
+        assert!(executions[0].upload != executions[1].upload);
         use_encoder(false);
     }
 

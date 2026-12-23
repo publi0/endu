@@ -1258,6 +1258,7 @@ fn failure_report(error: &color_eyre::Report) -> Option<crate::openrouter::StepR
                     error: Some(reason),
                     cost_usd: None,
                     estimated_cost_usd: None,
+                    upload: None,
                 })
             })
             .collect()
@@ -2385,6 +2386,7 @@ mod tests {
                                 ),
                                 cost_usd: None,
                                 estimated_cost_usd: None,
+                                upload: None,
                             }],
                         }
                         .into())
@@ -2427,6 +2429,7 @@ mod tests {
                             error: None,
                             cost_usd: None,
                             estimated_cost_usd: Some(0.0002),
+                            upload: None,
                         }],
                         ..StepReport::default()
                     }),

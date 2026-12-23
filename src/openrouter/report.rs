@@ -58,6 +58,96 @@ pub struct ExecutionReport {
         deserialize_with = "deserialize_cost"
     )]
     pub estimated_cost_usd: Option<f64>,
+    /// Recorded-audio upload sizes; absent for live requests and older History.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<UploadReport>,
+}
+
+/// One recorded-audio file upload as it was actually sent.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct UploadReport {
+    pub format: UploadFormat,
+    /// Encoded audio payload bytes (Opus or WAV) attached to the request.
+    pub bytes: u64,
+    /// Uncompressed WAV size for the same audio slice.
+    pub original_bytes: u64,
+    /// Full HTTP request body bytes, including multipart or base64 framing.
+    pub request_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadFormat {
+    Opus,
+    Wav,
+}
+
+impl UploadFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Opus => "Opus",
+            Self::Wav => "WAV",
+        }
+    }
+}
+
+impl UploadReport {
+    pub fn reduction_percent(&self) -> Option<u64> {
+        if self.original_bytes == 0 || self.bytes >= self.original_bytes {
+            return None;
+        }
+        let saved = u128::from(self.original_bytes - self.bytes) * 100;
+        Some(
+            ((saved + u128::from(self.original_bytes) / 2) / u128::from(self.original_bytes))
+                as u64,
+        )
+    }
+
+    /// One request's file size and how much smaller it is than its WAV equivalent.
+    pub fn summary_line(&self) -> String {
+        let format = self.format.label();
+        let size = format_bytes(self.bytes);
+        let request = format_bytes(self.request_bytes);
+        match self.reduction_percent() {
+            Some(percent) => tf!(
+                "{format} · {size} file · {percent}% smaller than {original} WAV · {request} request",
+                format = format,
+                size = size,
+                percent = percent,
+                original = format_bytes(self.original_bytes),
+                request = request
+            ),
+            None => tf!(
+                "{format} · {size} file · not compressed · {request} request",
+                format = format,
+                size = size,
+                request = request
+            ),
+        }
+    }
+}
+
+/// Binary-free decimal size label, rounded only for display.
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes < 1_000 {
+        return format!("{bytes} B");
+    }
+    if bytes < 1_000_000 {
+        let value = bytes as f64 / 1_000.0;
+        let text = if value >= 100.0 {
+            format!("{value:.0}")
+        } else {
+            format!("{value:.1}")
+        };
+        return crate::i18n::decimal(format!("{text} KB"));
+    }
+    let value = bytes as f64 / 1_000_000.0;
+    let text = if value >= 100.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+    };
+    crate::i18n::decimal(format!("{text} MB"))
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -190,6 +280,52 @@ impl StepReport {
         })
     }
 
+    /// The History upload tile: bytes sent as files, and how much smaller the
+    /// encoded upload was than uncompressed WAV. `None` for live-only or old
+    /// records that never captured upload sizes.
+    pub fn upload_tile(&self) -> Option<(String, Option<String>)> {
+        let uploads: Vec<&UploadReport> = self
+            .executions
+            .iter()
+            .filter_map(|execution| execution.upload.as_ref())
+            .collect();
+        if uploads.is_empty() {
+            return None;
+        }
+        let bytes = uploads
+            .iter()
+            .fold(0u64, |sum, upload| sum.saturating_add(upload.bytes));
+        let original = uploads.iter().fold(0u64, |sum, upload| {
+            sum.saturating_add(upload.original_bytes)
+        });
+        let format = if uploads
+            .iter()
+            .all(|upload| upload.format == UploadFormat::Opus)
+        {
+            UploadFormat::Opus.label()
+        } else if uploads
+            .iter()
+            .all(|upload| upload.format == UploadFormat::Wav)
+        {
+            UploadFormat::Wav.label()
+        } else {
+            t("Mixed")
+        };
+        let detail = if original > 0 && bytes < original {
+            let percent = (((u128::from(original - bytes) * 100) + u128::from(original) / 2)
+                / u128::from(original)) as u64;
+            tf!(
+                "{format} · {percent}% smaller than {original} WAV",
+                format = format,
+                percent = percent,
+                original = format_bytes(original)
+            )
+        } else {
+            tf!("{format} · not compressed", format = format)
+        };
+        Some((format_bytes(bytes), Some(detail)))
+    }
+
     /// Every request in order, labelled by why it was sent, for the History detail view.
     pub fn attempts(&self) -> Vec<AttemptView> {
         let show_cost = self.executions.len() > 1 || self.omitted_executions > 0;
@@ -207,6 +343,7 @@ impl StepReport {
                         error: None,
                         step: AttemptStep::First,
                         cost: None,
+                        upload: None,
                     }
                 })
                 .collect()
@@ -232,6 +369,7 @@ impl StepReport {
                             format_cost,
                         )
                     }),
+                    upload: execution.upload.clone(),
                 })
                 .collect()
         };
@@ -463,6 +601,8 @@ pub struct AttemptView {
     pub step: AttemptStep,
     /// Shown per request only when the dictation made several.
     pub cost: Option<String>,
+    /// Recorded-audio upload sizes, when captured.
+    pub upload: Option<UploadReport>,
 }
 
 impl AttemptView {
@@ -584,6 +724,7 @@ mod tests {
                     error: None,
                     cost_usd: None,
                     estimated_cost_usd: None,
+                    upload: None,
                 },
                 ExecutionReport {
                     provider: "OpenAI".into(),
@@ -594,6 +735,12 @@ mod tests {
                     error: None,
                     cost_usd: Some(0.000_123),
                     estimated_cost_usd: None,
+                    upload: Some(UploadReport {
+                        format: UploadFormat::Opus,
+                        bytes: 8_000,
+                        original_bytes: 83_244,
+                        request_bytes: 10_850,
+                    }),
                 },
             ],
             ..StepReport::default()
@@ -624,6 +771,73 @@ mod tests {
                 .unwrap()
                 .executions,
             Vec::new()
+        );
+    }
+
+    #[test]
+    fn upload_details_show_file_size_reduction_and_request_size() {
+        let recorded = UploadReport {
+            format: UploadFormat::Opus,
+            bytes: 10_000,
+            original_bytes: 40_000,
+            request_bytes: 13_500,
+        };
+        let report = StepReport {
+            executions: vec![
+                execution("nova-3", true, "failed"),
+                ExecutionReport {
+                    provider: "OpenAI".into(),
+                    model: "gpt-transcribe".into(),
+                    streaming: false,
+                    keyword_count: 0,
+                    outcome: "success".into(),
+                    error: None,
+                    cost_usd: None,
+                    estimated_cost_usd: None,
+                    upload: Some(recorded.clone()),
+                },
+            ],
+            ..StepReport::default()
+        };
+        assert_eq!(
+            report.upload_tile(),
+            Some((
+                "10.0 KB".into(),
+                Some("Opus · 75% smaller than 40.0 KB WAV".into())
+            ))
+        );
+        let attempts = report.attempts();
+        assert!(attempts[0].upload.is_none(), "live requests upload no file");
+        assert_eq!(
+            attempts[1].upload.as_ref().unwrap().summary_line(),
+            "Opus · 10.0 KB file · 75% smaller than 40.0 KB WAV · 13.5 KB request"
+        );
+
+        let wav = UploadReport {
+            format: UploadFormat::Wav,
+            bytes: 40_000,
+            original_bytes: 40_000,
+            request_bytes: 40_180,
+        };
+        assert_eq!(
+            wav.summary_line(),
+            "WAV · 40.0 KB file · not compressed · 40.2 KB request"
+        );
+        let wav_report = StepReport {
+            executions: vec![ExecutionReport {
+                upload: Some(wav),
+                ..execution("gpt-transcribe", false, "success")
+            }],
+            ..StepReport::default()
+        };
+        assert_eq!(
+            wav_report.upload_tile(),
+            Some(("40.0 KB".into(), Some("WAV · not compressed".into())))
+        );
+        assert_eq!(
+            StepReport::default().upload_tile(),
+            None,
+            "old records without upload sizes never invent them"
         );
     }
 

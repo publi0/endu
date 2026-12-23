@@ -973,6 +973,7 @@ impl AppWindow {
                         error: None,
                         cost_usd: None,
                         estimated_cost_usd: None,
+                        upload: None,
                     }],
                     model: Some(preview_model),
                     ..Default::default()
@@ -1311,6 +1312,9 @@ impl AppWindow {
                 tiles = tiles.child(history_tile(t("Model"), (model, None)));
             }
             if let Some(report) = report {
+                if let Some(upload) = report.upload_tile() {
+                    tiles = tiles.child(history_tile(t("Upload size"), upload));
+                }
                 tiles = tiles.child(history_tile(t("Cost (USD)"), report.cost_tile()));
             }
             tiles
@@ -1837,6 +1841,11 @@ impl AppWindow {
                                         (crate::openrouter::report::seconds(entry.audio_ms), None)
                                     }),
                             ))
+                            .children(
+                                report
+                                    .and_then(|report| report.upload_tile())
+                                    .map(|upload| history_tile(t("Upload size"), upload)),
+                            )
                             .child(history_tile(
                                 t("Cost (USD)"),
                                 report.map_or_else(
@@ -1908,6 +1917,7 @@ pub(super) fn preview_recording_recovery() -> Option<RecordingRecovery> {
                     error: Some("The API request timed out after 30 seconds. No transcription was returned.".into()),
                     cost_usd: None,
                     estimated_cost_usd: None,
+                    upload: None,
                 },
                 crate::openrouter::report::ExecutionReport {
                     provider: "openrouter".into(),
@@ -1918,6 +1928,12 @@ pub(super) fn preview_recording_recovery() -> Option<RecordingRecovery> {
                     error: Some("The API returned a server error (HTTP 503). Retry when the service is available.".into()),
                     cost_usd: None,
                     estimated_cost_usd: None,
+                    upload: Some(crate::openrouter::report::UploadReport {
+                        format: crate::openrouter::report::UploadFormat::Opus,
+                        bytes: 9_400,
+                        original_bytes: 118_828,
+                        request_bytes: 12_950,
+                    }),
                 },
             ],
         }.into())
@@ -1944,59 +1960,76 @@ pub(super) fn preview_history_in(directory: std::path::PathBuf) -> Option<Histor
         now_ms(),
     );
     let now = now_ms();
-    let report = |model: &str, latency_ms, failed: &[&str], recorded_ms, sent_ms| StepReport {
-        executions: if model.contains("::") {
-            let selected = crate::providers::ModelRef::parse(model);
-            vec![crate::openrouter::report::ExecutionReport {
-                provider: selected.provider.label().into(),
-                model: selected.model.into(),
-                streaming: true,
-                keyword_count: 3,
-                outcome: "success".into(),
-                error: None,
-                cost_usd: None,
-                // A native preview request shows its published-price estimate.
-                estimated_cost_usd: Some(0.000_32),
-            }]
-        } else {
-            let selected = crate::providers::ModelRef::parse(model);
-            failed
-                .iter()
-                .map(|id| crate::openrouter::report::ExecutionReport {
-                    provider: "OpenRouter".into(),
-                    model: (*id).into(),
-                    streaming: false,
-                    keyword_count: 0,
-                    outcome: "failed".into(),
-                    error: Some(
-                        t("The API rate limit was reached (HTTP 429). Wait before retrying.")
-                            .into(),
-                    ),
+    let report = |model: &str, latency_ms: u64, failed: &[&str], recorded_ms: u64, sent_ms: u64| {
+        StepReport {
+            executions: if model.contains("::") {
+                let selected = crate::providers::ModelRef::parse(model);
+                vec![crate::openrouter::report::ExecutionReport {
+                    provider: selected.provider.label().into(),
+                    model: selected.model.into(),
+                    streaming: true,
+                    keyword_count: 3,
+                    outcome: "success".into(),
+                    error: None,
                     cost_usd: None,
-                    estimated_cost_usd: None,
-                })
-                .chain(std::iter::once(
-                    crate::openrouter::report::ExecutionReport {
-                        provider: selected.provider.label().into(),
-                        model: selected.model.into(),
+                    // A native preview request shows its published-price estimate.
+                    estimated_cost_usd: Some(0.000_32),
+                    upload: None,
+                }]
+            } else {
+                let selected = crate::providers::ModelRef::parse(model);
+                let original_bytes: u64 = 44 + sent_ms * 32;
+                let bytes: u64 = (sent_ms * 3).max(64);
+                failed
+                    .iter()
+                    .map(|id| crate::openrouter::report::ExecutionReport {
+                        provider: "OpenRouter".into(),
+                        model: (*id).into(),
                         streaming: false,
                         keyword_count: 0,
-                        outcome: "success".into(),
-                        error: None,
-                        cost_usd: Some(0.000_123),
+                        outcome: "failed".into(),
+                        error: Some(
+                            t("The API rate limit was reached (HTTP 429). Wait before retrying.")
+                                .into(),
+                        ),
+                        cost_usd: None,
                         estimated_cost_usd: None,
-                    },
-                ))
-                .collect()
-        },
-        omitted_executions: 0,
-        model: Some(model.into()),
-        latency_ms,
-        failed: failed.iter().map(|model| (*model).into()).collect(),
-        audio: Some(AudioTrim {
-            recorded_ms,
-            sent_ms,
-        }),
+                        upload: Some(crate::openrouter::report::UploadReport {
+                            format: crate::openrouter::report::UploadFormat::Opus,
+                            bytes,
+                            original_bytes,
+                            request_bytes: (bytes * 4 / 3) + 180,
+                        }),
+                    })
+                    .chain(std::iter::once(
+                        crate::openrouter::report::ExecutionReport {
+                            provider: selected.provider.label().into(),
+                            model: selected.model.into(),
+                            streaming: false,
+                            keyword_count: 0,
+                            outcome: "success".into(),
+                            error: None,
+                            cost_usd: Some(0.000_123),
+                            estimated_cost_usd: None,
+                            upload: Some(crate::openrouter::report::UploadReport {
+                                format: crate::openrouter::report::UploadFormat::Opus,
+                                bytes,
+                                original_bytes,
+                                request_bytes: (bytes * 4 / 3) + 180,
+                            }),
+                        },
+                    ))
+                    .collect()
+            },
+            omitted_executions: 0,
+            model: Some(model.into()),
+            latency_ms,
+            failed: failed.iter().map(|model| (*model).into()).collect(),
+            audio: Some(AudioTrim {
+                recorded_ms,
+                sent_ms,
+            }),
+        }
     };
     let fixtures = [
         (
@@ -2345,6 +2378,13 @@ pub(super) fn history_attempt_row(
                         .text_color(rgb(MUTED))
                         .child(attempt.details()),
                 )
+                .children(attempt.upload.map(|upload| {
+                    div()
+                        .text_size(px(11.0))
+                        .line_height(px(16.0))
+                        .text_color(rgb(FAINT))
+                        .child(upload.summary_line())
+                }))
                 .children(attempt.error.map(|error| {
                     div()
                         .mt(px(2.0))
