@@ -73,6 +73,9 @@ pub struct ProvidersView {
     microsoft: [Entity<TextInput>; 3],
     microsoft_dirty: [bool; 3],
     microsoft_errors: [Option<String>; 3],
+    upload_limit: Entity<TextInput>,
+    upload_limit_dirty: bool,
+    upload_limit_error: Option<String>,
     global: Entity<OpenRouterSettings>,
     error: Option<String>,
     network_checks: NetworkChecks,
@@ -81,6 +84,8 @@ pub struct ProvidersView {
     check_error: Option<String>,
     network_toggle_focus: FocusHandle,
     network_check_focus: FocusHandle,
+    encoder: Option<&'static str>,
+    encoder_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<ProvidersChanged> for ProvidersView {}
@@ -148,6 +153,33 @@ impl ProvidersView {
             }));
             input
         });
+        let upload_limit = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                "99",
+                config.transcription.corporate_upload_limit_kb.to_string(),
+            )
+            .commit_on_blur()
+        });
+        subscriptions.push(cx.subscribe(&upload_limit, |this, _, _: &Changed, cx| {
+            this.upload_limit_dirty = true;
+            this.upload_limit_error = None;
+            cx.notify();
+        }));
+        subscriptions.push(cx.subscribe(&upload_limit, |this, _, _: &Submitted, cx| {
+            this.save_upload_limit(cx);
+        }));
+        subscriptions.push(
+            cx.subscribe(&upload_limit, |this, _, _: &EditFinished, cx| {
+                this.save_upload_limit(cx);
+            }),
+        );
+        subscriptions.push(cx.subscribe(&upload_limit, |this, _, _: &Dismissed, cx| {
+            this.upload_limit_dirty = false;
+            this.upload_limit_error = None;
+            this.load_upload_limit(cx);
+            cx.notify();
+        }));
         for (provider, key) in &keys {
             let provider = *provider;
             subscriptions.push(cx.observe(key, |this, _, cx| {
@@ -208,6 +240,9 @@ impl ProvidersView {
             microsoft,
             microsoft_dirty: [false; 3],
             microsoft_errors: std::array::from_fn(|_| None),
+            upload_limit,
+            upload_limit_dirty: false,
+            upload_limit_error: None,
             global,
             error,
             network_checks,
@@ -216,6 +251,8 @@ impl ProvidersView {
             check_error: None,
             network_toggle_focus: cx.focus_handle().tab_stop(true),
             network_check_focus: cx.focus_handle().tab_stop(true),
+            encoder: crate::providers::opus::probe(),
+            encoder_focus: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
     }
@@ -257,6 +294,7 @@ impl ProvidersView {
         self.error = None;
         self.refresh_network_checks_for_config(&config);
         self.load_microsoft(cx);
+        self.load_upload_limit(cx);
         self.global
             .update(cx, |view, cx| view.refresh_config(config.clone(), cx));
         for (_, key) in &self.keys {
@@ -273,6 +311,9 @@ impl ProvidersView {
         self.microsoft_dirty = [false; 3];
         self.microsoft_errors = std::array::from_fn(|_| None);
         self.load_microsoft(cx);
+        self.upload_limit_dirty = false;
+        self.upload_limit_error = None;
+        self.load_upload_limit(cx);
         self.global.update(cx, |view, cx| {
             view.apply_imported_config(config.clone(), cx)
         });
@@ -327,6 +368,59 @@ impl ProvidersView {
             if !self.microsoft_dirty[field.index()] {
                 let value = field.value(&self.config).to_owned();
                 self.microsoft[field.index()].update(cx, |input, cx| input.set_text(value, cx));
+            }
+        }
+    }
+
+    fn load_upload_limit(&mut self, cx: &mut Context<Self>) {
+        if !self.upload_limit_dirty {
+            let value = self
+                .config
+                .transcription
+                .corporate_upload_limit_kb
+                .to_string();
+            self.upload_limit
+                .update(cx, |input, cx| input.set_text(value, cx));
+        }
+    }
+
+    fn save_upload_limit(&mut self, cx: &mut Context<Self>) {
+        if !self.upload_limit_dirty {
+            return;
+        }
+        let value = self.upload_limit.read(cx).text().trim().to_owned();
+        let edit = |base: &Config| {
+            let kb: u64 = value
+                .parse()
+                .map_err(|_| t("Enter a whole number from 1 to 10,000 KB.").to_owned())?;
+            if !(crate::openrouter::CORPORATE_UPLOAD_LIMIT_MIN_KB
+                ..=crate::openrouter::CORPORATE_UPLOAD_LIMIT_MAX_KB)
+                .contains(&kb)
+            {
+                return Err(t("Enter a whole number from 1 to 10,000 KB.").into());
+            }
+            let mut config = base.clone();
+            config.transcription.corporate_upload_limit_kb = kb;
+            Ok::<_, String>(config)
+        };
+        let saved = if self.preview {
+            edit(&self.config)
+        } else {
+            crate::openrouter::update_config(|base| {
+                edit(base).map_err(|error| color_eyre::eyre::eyre!("{error}"))
+            })
+            .map_err(|error| format!("{error:#}"))
+        };
+        match saved {
+            Ok(config) => {
+                self.upload_limit_dirty = false;
+                self.upload_limit_error = None;
+                self.refresh(config, cx);
+                cx.emit(ProvidersChanged);
+            }
+            Err(error) => {
+                self.upload_limit_error = Some(error);
+                cx.notify();
             }
         }
     }
@@ -623,6 +717,18 @@ impl ProvidersView {
                 toggle_control,
             ))
             .children(row_error(&self.retry_error));
+        let upload_limit_row = div()
+            .debug_selector(|| "corporate-upload-limit-row".into())
+            .child(settings_row(
+                t("Maximum upload size (KB)"),
+                t("Largest recorded-upload body while Corporate network retry is on. Larger clips are split into smaller pieces and joined locally. The corporate proxy blocks uploads above 99 KB by default."),
+                layout_item(div())
+                    .debug_selector(|| "corporate-upload-limit".into())
+                    .w(px(SETTINGS_CONTROL_WIDTH))
+                    .flex_none()
+                    .child(self.upload_limit.clone()),
+            ))
+            .children(row_error(&self.upload_limit_error));
         let check_row = div()
             .child(settings_row(
                 t("Endpoint checks"),
@@ -630,7 +736,11 @@ impl ProvidersView {
                 check_control,
             ))
             .children(row_error(&self.check_error));
-        let mut panel = settings_panel().child(toggle_row).child(check_row);
+        let mut panel = settings_panel().child(toggle_row);
+        if enabled {
+            panel = panel.child(upload_limit_row);
+        }
+        panel = panel.child(check_row);
         if available.is_empty() {
             panel = panel.child(settings_row(
                 if keys_loading {
@@ -678,6 +788,65 @@ impl ProvidersView {
             .debug_selector(|| "providers-network-checks".into())
             .child(settings_section_label(t("Network compatibility")))
             .child(panel)
+    }
+
+    fn render_encoder_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (status, unavailable) = match self.encoder {
+            Some(backend) => (tf!("Available · {backend}", backend = backend), false),
+            None => (t("Unavailable — uploads use WAV").to_owned(), true),
+        };
+        let control = layout_item(div())
+            .w(px(SETTINGS_CONTROL_WIDTH))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "audio-encoder-status".into())
+                    .whitespace_normal()
+                    .text_size(px(11.0))
+                    .line_height(px(16.0))
+                    .text_color(rgb(if unavailable { NEGATIVE } else { MUTED }))
+                    .child(status),
+            )
+            .child(
+                compact_button(gpui::SharedString::from(t("Test encoder")))
+                    .id("test-audio-encoder")
+                    .debug_selector(|| "test-audio-encoder".into())
+                    .track_focus(&self.encoder_focus)
+                    .focus(|style| style.border_color(rgb(ACCENT)))
+                    .flex_none()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.encoder_focus.focus(window, cx);
+                        this.encoder = crate::providers::opus::probe();
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        let modifiers = event.keystroke.modifiers;
+                        if modifiers.platform || modifiers.control || modifiers.alt || event.is_held
+                        {
+                            return;
+                        }
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            this.encoder_focus.focus(window, cx);
+                            this.encoder = crate::providers::opus::probe();
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    })),
+            );
+        div()
+            .debug_selector(|| "providers-audio-encoder".into())
+            .child(settings_section_label(t("Audio encoder")))
+            .child(settings_panel().child(settings_row(
+                t("Opus encoder"),
+                t("Endu encodes Opus internally (AudioToolbox on macOS, libopus elsewhere) and does not require FFmpeg. If the encoder is unavailable, recorded uploads fall back to larger WAV files."),
+                control,
+            )))
     }
 
     pub fn close_pickers(&mut self, cx: &mut Context<Self>) {
@@ -751,6 +920,7 @@ impl Render for ProvidersView {
                     .child(advanced),
             )
             .child(div().pt_4().child(self.render_network_section(cx)))
+            .child(div().pt_4().child(self.render_encoder_section(cx)))
     }
 }
 
@@ -856,6 +1026,89 @@ mod tests {
         cx.update(|window, cx| {
             assert!(!view.read(cx).network_checks.checks.is_empty());
             assert!(view.read(cx).network_check_focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn audio_encoder_section_reports_and_retests_the_builtin_encoder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| ProvidersView::new(true, cx));
+        cx.simulate_resize(gpui::size(px(760.0), px(3600.0)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("providers-audio-encoder").is_some());
+        assert!(cx.debug_bounds("audio-encoder-status").is_some());
+        assert!(cx.debug_bounds("test-audio-encoder").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.encoder = None;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("test-audio-encoder").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.encoder, crate::providers::opus::probe());
+            assert!(view.encoder.is_some());
+            assert!(view.encoder_focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn corporate_upload_limit_field_appears_when_enabled_and_saves(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        cx.update(|cx| cx.bind_keys(crate::text_input::key_bindings()));
+        let (view, cx) = cx.add_window_view(|_, cx| ProvidersView::new(true, cx));
+        cx.simulate_resize(gpui::size(px(760.0), px(3600.0)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("corporate-upload-limit").is_none());
+        cx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx).config.transcription.corporate_upload_limit_kb,
+                99
+            )
+        });
+        cx.update(|_, cx| view.update(cx, |view, cx| view.toggle_corporate_retry(cx)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("corporate-upload-limit").is_some());
+        cx.update(|window, cx| {
+            view.read(cx)
+                .upload_limit
+                .focus_handle(cx)
+                .focus(window, cx)
+        });
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("abc");
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(view.read(cx).upload_limit_error.is_some());
+            assert_eq!(
+                view.read(cx).config.transcription.corporate_upload_limit_kb,
+                99
+            );
+        });
+        cx.update(|window, cx| {
+            view.read(cx)
+                .upload_limit
+                .focus_handle(cx)
+                .focus(window, cx)
+        });
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("64");
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(view.upload_limit_error.is_none());
+            assert!(!view.upload_limit_dirty);
+            assert_eq!(view.config.transcription.corporate_upload_limit_kb, 64);
+            assert_eq!(view.upload_limit.read(cx).text(), "64");
         });
     }
 

@@ -165,6 +165,8 @@ struct TranscriptionPreferences {
     fallback_retries: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     corporate_network_retry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corporate_upload_limit_kb: Option<u64>,
     temperature: Option<f32>,
     trim_silence: bool,
 }
@@ -402,6 +404,11 @@ impl PreferenceBundle {
             || !(10..=200).contains(&transcription.chunk_seconds)
             || transcription.rate_limit_retry_max_wait_ms > 60_000
             || transcription.fallback_retries.is_some_and(|n| n > 10)
+            || transcription.corporate_upload_limit_kb.is_some_and(|kb| {
+                !(openrouter::CORPORATE_UPLOAD_LIMIT_MIN_KB
+                    ..=openrouter::CORPORATE_UPLOAD_LIMIT_MAX_KB)
+                    .contains(&kb)
+            })
         {
             bail!("Transcription limits must match the supported Advanced settings ranges.");
         }
@@ -673,6 +680,7 @@ impl TranscriptionPreferences {
             rate_limit_retry_max_wait_ms: config.rate_limit_retry_max_wait_ms,
             fallback_retries: Some(config.fallback_retries),
             corporate_network_retry: Some(config.corporate_network_retry),
+            corporate_upload_limit_kb: Some(config.corporate_upload_limit_kb),
             temperature: config.temperature,
             trim_silence: config.trim_silence,
         }
@@ -702,6 +710,9 @@ impl TranscriptionPreferences {
             corporate_network_retry: self
                 .corporate_network_retry
                 .unwrap_or(previous.corporate_network_retry),
+            corporate_upload_limit_kb: self
+                .corporate_upload_limit_kb
+                .unwrap_or(previous.corporate_upload_limit_kb),
             temperature: self.temperature,
             trim_silence: self.trim_silence,
         }
@@ -1074,14 +1085,14 @@ mod tests {
     fn corporate_network_retry_exports_and_legacy_imports_preserve_local_choice() {
         let mut source = Config::default();
         source.transcription.corporate_network_retry = true;
+        source.transcription.corporate_upload_limit_kb = 64;
         let bytes = export_bytes(&settings(), &source).unwrap();
         let imported = decode(&bytes).unwrap();
-        assert!(
-            imported
-                .transcription
-                .into_config(&TranscriptionConfig::default())
-                .corporate_network_retry
-        );
+        let exported = imported
+            .transcription
+            .into_config(&TranscriptionConfig::default());
+        assert!(exported.corporate_network_retry);
+        assert_eq!(exported.corporate_upload_limit_kb, 64);
         let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         legacy["transcription"]
             .as_object_mut()

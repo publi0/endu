@@ -28,19 +28,19 @@ use crate::vocabulary::Snapshot;
 
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_REQUEST_BYTES: usize = 10 * 1024 * 1024;
-/// Corporate network retry mode must keep every HTTP upload body below the
-/// corporate proxy's 99 KB block threshold. 96 KiB stays under both decimal
-/// and binary readings of 99 KB, leaving room for HTTP framing.
-const CORPORATE_UPLOAD_LIMIT_BYTES: usize = 96 * 1024;
 /// Below this many samples a further split no longer makes a request fit.
 const MIN_CORPORATE_SLICE_SAMPLES: usize = SAMPLE_RATE as usize / 5;
 const LEGACY_PROMPT_HINT_BYTES: usize = 200;
 
 fn corporate_upload_limit(config: &Config) -> Option<usize> {
-    config
-        .transcription
-        .corporate_network_retry
-        .then_some(CORPORATE_UPLOAD_LIMIT_BYTES)
+    if !config.transcription.corporate_network_retry {
+        return None;
+    }
+    let kb = config.transcription.corporate_upload_limit_kb.clamp(
+        crate::openrouter::CORPORATE_UPLOAD_LIMIT_MIN_KB,
+        crate::openrouter::CORPORATE_UPLOAD_LIMIT_MAX_KB,
+    );
+    Some(usize::try_from(kb.saturating_mul(1_000)).unwrap_or(usize::MAX))
 }
 static BOUNDARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// The provider-specific view of the shared dictionary, always retaining whole terms.
@@ -7025,6 +7025,7 @@ mod tests {
         let mut config = config(&["google::gemini-3.5-transcribe"]);
         config.transcription.trim_silence = false;
         config.transcription.corporate_network_retry = true;
+        let limit = corporate_upload_limit(&config).unwrap();
         let mut sent = Vec::new();
         let result = transcribe_configured(
             &[0.1; 20 * 16_000],
@@ -7033,7 +7034,7 @@ mod tests {
             &config,
             &mut |request, _| {
                 assert!(
-                    request.body.len() <= CORPORATE_UPLOAD_LIMIT_BYTES,
+                    request.body.len() <= limit,
                     "body was {} bytes",
                     request.body.len()
                 );
@@ -7066,6 +7067,7 @@ mod tests {
         ]);
         config.transcription.trim_silence = false;
         config.transcription.corporate_network_retry = true;
+        let limit = corporate_upload_limit(&config).unwrap();
         let mut meta_bodies = Vec::new();
         let result = transcribe_configured(
             &[0.1; 4 * 16_000],
@@ -7074,7 +7076,7 @@ mod tests {
             &config,
             &mut |request, _| {
                 assert!(
-                    request.body.len() <= CORPORATE_UPLOAD_LIMIT_BYTES,
+                    request.body.len() <= limit,
                     "body was {} bytes",
                     request.body.len()
                 );
@@ -7100,12 +7102,53 @@ mod tests {
     }
 
     #[test]
+    fn corporate_upload_limit_honors_configured_kb() {
+        use_encoder(false);
+        FAKE_OPUS.with(|cell| cell.set(Some(sized_opus)));
+        take_samples();
+        let mut config = config(&["google::gemini-3.5-transcribe"]);
+        config.transcription.trim_silence = false;
+        config.transcription.corporate_network_retry = true;
+        config.transcription.corporate_upload_limit_kb = 20;
+        let limit = corporate_upload_limit(&config).unwrap();
+        assert_eq!(limit, 20_000);
+        let mut sent = Vec::new();
+        let result = transcribe_configured(
+            &[0.1; 20 * 16_000],
+            &Snapshot::default(),
+            None,
+            &config,
+            &mut |request, _| {
+                assert!(
+                    request.body.len() <= limit,
+                    "body was {} bytes",
+                    request.body.len()
+                );
+                sent.push(request.body.len());
+                let body = json!({
+                    "status": "completed",
+                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "ok"}]}]
+                })
+                .to_string();
+                (Ok(response(200, &body, None)), Duration::from_millis(10))
+            },
+            &mut |_, _, _, _| panic!("batch only"),
+            &mut |_| panic!("no retry"),
+        )
+        .unwrap();
+        assert!(sent.len() > 2);
+        assert_eq!(result.text.split(' ').count(), sent.len());
+        use_encoder(false);
+    }
+
+    #[test]
     fn corporate_upload_limit_drops_vocabulary_when_headers_alone_exceed_cap() {
         use_encoder(true);
         take_samples();
         let mut config = config(&["google::gemini-3.5-transcribe"]);
         config.transcription.trim_silence = false;
         config.transcription.corporate_network_retry = true;
+        let limit = corporate_upload_limit(&config).unwrap();
         let vocabulary = vocabulary(&[&"a".repeat(99_000)]);
         let mut requests = 0;
         let result = transcribe_configured(
@@ -7115,7 +7158,7 @@ mod tests {
             &config,
             &mut |request, _| {
                 requests += 1;
-                assert!(request.body.len() <= CORPORATE_UPLOAD_LIMIT_BYTES);
+                assert!(request.body.len() <= limit);
                 assert_eq!(request.keyword_count, 0);
                 let body = json!({
                     "status": "completed",

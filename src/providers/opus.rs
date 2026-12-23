@@ -32,6 +32,19 @@ pub(crate) fn encode(samples: &[f32]) -> Option<Vec<u8>> {
     mux(&packets, priming, samples.len() as u64)
 }
 
+/// Runs a tiny real encode through the same path dictation uses and names the
+/// built-in backend. Endu never invokes FFmpeg; `None` means uploaded audio
+/// will be sent as WAV.
+pub(crate) fn probe() -> Option<&'static str> {
+    let encoded = encode(&[0.05; 1_600])?;
+    let backend = if cfg!(target_os = "macos") {
+        "AudioToolbox"
+    } else {
+        "libopus"
+    };
+    (!encoded.is_empty()).then_some(backend)
+}
+
 /// The WAV path's rule: non-finite samples become silence and the rest are
 /// clamped to full scale, so one bad sample cannot spoil the encoder's input.
 fn sanitize(samples: &[f32]) -> Cow<'_, [f32]> {
@@ -452,6 +465,16 @@ mod tests {
             bytes = &bytes[length..];
         }
         pages
+    }
+
+    #[test]
+    fn probe_finds_the_builtin_encoder() {
+        let expected = if cfg!(target_os = "macos") {
+            "AudioToolbox"
+        } else {
+            "libopus"
+        };
+        assert_eq!(probe(), Some(expected));
     }
 
     #[test]

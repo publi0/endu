@@ -36,6 +36,10 @@ pub const KEYCHAIN_SERVICE: &str = "hex-openrouter";
 pub const KEYCHAIN_ACCOUNT: &str = "openrouter";
 pub const API_KEY_ENV: &str = "OPENROUTER_API_KEY";
 pub const AUTO_LANGUAGE: &str = "auto";
+/// Default maximum recorded-upload body while Corporate network retry is on.
+pub const CORPORATE_UPLOAD_LIMIT_DEFAULT_KB: u64 = 99;
+pub const CORPORATE_UPLOAD_LIMIT_MIN_KB: u64 = 1;
+pub const CORPORATE_UPLOAD_LIMIT_MAX_KB: u64 = 10_000;
 
 /// Languages offered in Models, as ISO-639-1 codes for the API.
 pub const LANGUAGES: &[(&str, &str)] = &[
@@ -116,6 +120,9 @@ pub struct TranscriptionConfig {
     /// batch path uses live/streaming (and retries it), while a blocked live
     /// path skips straight to recorded audio. Off keeps the default behavior.
     pub corporate_network_retry: bool,
+    /// Largest recorded upload body in decimal KB while Corporate network
+    /// retry is on; larger clips are split and their transcripts joined.
+    pub corporate_upload_limit_kb: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     /// Cut silence before sending: leading and trailing silence is removed,
@@ -151,6 +158,7 @@ impl Default for TranscriptionConfig {
             rate_limit_retry_max_wait_ms: 2_000,
             fallback_retries: 0,
             corporate_network_retry: false,
+            corporate_upload_limit_kb: CORPORATE_UPLOAD_LIMIT_DEFAULT_KB,
             temperature: Some(0.0),
             trim_silence: true,
         }

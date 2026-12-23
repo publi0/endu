@@ -13,7 +13,7 @@ mod microsoft;
 mod microsoft_speech;
 mod model_notices;
 pub mod network_check;
-mod opus;
+pub(crate) mod opus;
 pub mod pricing;
 pub(crate) mod proxy;
 pub use microsoft::{MicrosoftConfig, microsoft_endpoint};

@@ -1834,6 +1834,27 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
         "Recorded audio failed the last network check; enable Corporate network retry to use live streaming.",
         "El audio grabado falló en la última verificación de red; activa Reintento en red corporativa para usar la transcripción en vivo.",
     ),
+    ("Audio encoder", "Codificador de audio"),
+    ("Opus encoder", "Codificador Opus"),
+    (
+        "Endu encodes Opus internally (AudioToolbox on macOS, libopus elsewhere) and does not require FFmpeg. If the encoder is unavailable, recorded uploads fall back to larger WAV files.",
+        "Endu codifica Opus internamente (AudioToolbox en macOS, libopus en los demás sistemas) y no necesita FFmpeg. Si el codificador no está disponible, los envíos grabados usan WAV, que es más grande.",
+    ),
+    ("Test encoder", "Probar codificador"),
+    ("Available · {backend}", "Disponible · {backend}"),
+    (
+        "Unavailable — uploads use WAV",
+        "No disponible — los envíos usan WAV",
+    ),
+    ("Maximum upload size (KB)", "Tamaño máximo de subida (KB)"),
+    (
+        "Largest recorded-upload body while Corporate network retry is on. Larger clips are split into smaller pieces and joined locally. The corporate proxy blocks uploads above 99 KB by default.",
+        "Mayor tamaño de envío grabado mientras el Reintento en red corporativa esté activo. Los clips más largos se dividen en partes más pequeñas y se unen localmente. El proxy corporativo bloquea envíos de más de 99 KB por defecto.",
+    ),
+    (
+        "Enter a whole number from 1 to 10,000 KB.",
+        "Ingresa un número entero de 1 a 10.000 KB.",
+    ),
     (
         "Recorded audio failed the last network check.",
         "El audio grabado falló en la última verificación de red.",
