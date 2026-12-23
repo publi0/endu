@@ -28,7 +28,20 @@ use crate::vocabulary::Snapshot;
 
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_REQUEST_BYTES: usize = 10 * 1024 * 1024;
+/// Corporate network retry mode must keep every HTTP upload body below the
+/// corporate proxy's 99 KB block threshold. 96 KiB stays under both decimal
+/// and binary readings of 99 KB, leaving room for HTTP framing.
+const CORPORATE_UPLOAD_LIMIT_BYTES: usize = 96 * 1024;
+/// Below this many samples a further split no longer makes a request fit.
+const MIN_CORPORATE_SLICE_SAMPLES: usize = SAMPLE_RATE as usize / 5;
 const LEGACY_PROMPT_HINT_BYTES: usize = 200;
+
+fn corporate_upload_limit(config: &Config) -> Option<usize> {
+    config
+        .transcription
+        .corporate_network_retry
+        .then_some(CORPORATE_UPLOAD_LIMIT_BYTES)
+}
 static BOUNDARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// The provider-specific view of the shared dictionary, always retaining whole terms.
 pub fn keywords(model: ModelRef<'_>, vocabulary: &Snapshot) -> Vec<String> {
@@ -809,6 +822,11 @@ fn send(
     if request.body.len() > MAX_REQUEST_BYTES {
         return Err(TransportFailure(ErrorKind::Rejected, 0).into());
     }
+    if let Some(limit) = corporate_upload_limit(config)
+        && request.body.len() > limit
+    {
+        return Err(TransportFailure(ErrorKind::Rejected, 0).into());
+    }
     let key = keys::api_key(request.provider, config)
         .map_err(|_| TransportFailure(ErrorKind::Auth, 0))?;
     let (header, authorization) = keys::authorization(request.provider, &key);
@@ -1507,11 +1525,6 @@ impl Chain<'_> {
         completed: &mut CompletedSender<'_>,
         sleep: &mut dyn FnMut(Duration),
     ) -> Result<Success> {
-        let started = Instant::now();
-        let mut spent = initial_spent;
-        // Encode WAV and Opus lazily on first model that actually needs each format.
-        let wav = std::cell::OnceCell::new();
-        let opus = std::cell::OnceCell::new();
         let active_models: Vec<&str> = self
             .config
             .transcription
@@ -1520,11 +1533,45 @@ impl Chain<'_> {
             .map(|id| id.trim())
             .filter(|id| !id.is_empty())
             .collect();
+        self.run_from(
+            0,
+            &active_models,
+            samples,
+            initial_spent,
+            skip_primary,
+            progress,
+            send,
+            completed,
+            sleep,
+        )
+    }
+
+    /// Runs the model chain from `start_index`. Corporate upload splitting
+    /// recurses here on sub-slices so every HTTP body stays under the proxy cap
+    /// while still following the normal fallback chain.
+    #[allow(clippy::too_many_arguments)]
+    fn run_from(
+        &self,
+        start_index: usize,
+        active_models: &[&str],
+        samples: &[f32],
+        initial_spent: Duration,
+        skip_primary: bool,
+        progress: &mut Progress,
+        send: &mut RequestSender<'_>,
+        completed: &mut CompletedSender<'_>,
+        sleep: &mut dyn FnMut(Duration),
+    ) -> Result<Success> {
+        let started = Instant::now();
+        let mut spent = initial_spent;
+        // Encode WAV and Opus lazily on first model that actually needs each format.
+        let wav = std::cell::OnceCell::new();
+        let opus = std::cell::OnceCell::new();
         let checks = super::network_check::active();
         let primary_corporate_streaming = active_models.first().is_some_and(|id| {
             super::network_check::corporate_streaming_retry(self.config, id, &checks)
         });
-        for (model_index, id) in active_models.iter().copied().enumerate() {
+        for (model_index, id) in active_models.iter().copied().enumerate().skip(start_index) {
             if skip_primary
                 && model_index == 0
                 && active_models.len() > 1
@@ -1799,8 +1846,19 @@ impl Chain<'_> {
                     )
                 };
                 // Validate the request without audio first, so an invalid
-                // endpoint or option never costs an encode.
+                // endpoint or option never costs an encode. In corporate mode,
+                // drop vocabulary hints when the empty request alone would
+                // cross the proxy's upload cap.
                 let valid = build(Upload::wav(&[]));
+                if let Some(limit) = corporate_upload_limit(self.config)
+                    && valid
+                        .as_ref()
+                        .is_ok_and(|request| request.body.len() > limit)
+                    && !without_hints
+                {
+                    without_hints = true;
+                    continue;
+                }
                 let mut opus_bytes: Option<&[u8]> = None;
                 if valid.is_ok() && accepts_opus(model) && !opus_retried && !opus_refused(id) {
                     // The encode counts against this attempt's deadline as
@@ -1852,6 +1910,37 @@ impl Chain<'_> {
                         break;
                     }
                 };
+                if let Some(limit) = corporate_upload_limit(self.config)
+                    && request.body.len() > limit
+                {
+                    if samples.len() <= MIN_CORPORATE_SLICE_SAMPLES {
+                        progress.execution(model, false, request.keyword_count, false, None);
+                        progress.fail(
+                            id,
+                            ErrorKind::Rejected,
+                            "audio upload exceeds the corporate network limit",
+                        );
+                        break;
+                    }
+                    let target = samples.len().saturating_mul(2) / 3;
+                    let ranges = chunk_ranges(samples, target.max(1));
+                    let mut parts = Vec::with_capacity(ranges.len());
+                    for range in ranges {
+                        check_cancelled(self.cancelled)?;
+                        parts.push(self.run_from(
+                            model_index,
+                            active_models,
+                            &samples[range],
+                            Duration::ZERO,
+                            false,
+                            progress,
+                            send,
+                            completed,
+                            sleep,
+                        )?);
+                    }
+                    return Ok(merge_successes(parts));
+                }
                 let (response, latency) = send(&request, timeout);
                 spent = spent.saturating_add(latency);
                 check_cancelled(self.cancelled)?;
@@ -2109,6 +2198,36 @@ impl Chain<'_> {
             executions: progress.executions.clone(),
         }
         .into())
+    }
+}
+
+fn merge_successes(parts: Vec<Success>) -> Success {
+    let mut text = String::new();
+    let mut models = Vec::new();
+    let mut usage = Usage::default();
+    let mut latency_ms = 0u64;
+    let mut all_cost_reported = !parts.is_empty();
+    for part in parts {
+        if !part.text.is_empty() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&part.text);
+        }
+        if !models.contains(&part.model) {
+            models.push(part.model);
+        }
+        usage.tokens = usage.tokens.saturating_add(part.usage.tokens);
+        usage.cost_usd = (usage.cost_usd + part.usage.cost_usd).min(f64::MAX);
+        all_cost_reported &= part.usage.cost_reported;
+        latency_ms = latency_ms.saturating_add(part.latency_ms);
+    }
+    usage.cost_reported = all_cost_reported;
+    Success {
+        text,
+        model: models.join(", "),
+        usage,
+        latency_ms,
     }
 }
 
@@ -3428,6 +3547,12 @@ mod tests {
 
     fn fake_opus(_: &[f32]) -> Option<Vec<u8>> {
         Some(format!("OggS_FAKE_{}", OPUS_ENCODES.with(std::cell::Cell::get)).into_bytes())
+    }
+
+    /// Four bytes per input sample, so a 20-second clip encodes to 80 KB and
+    /// crosses the corporate upload cap once base64-wrapped (about 107 KB).
+    fn sized_opus(samples: &[f32]) -> Option<Vec<u8>> {
+        Some(vec![b'O'; samples.len() / 4])
     }
 
     /// Installs the numbered fake encoder (or the system one) on this test
@@ -6890,5 +7015,121 @@ mod tests {
         .unwrap();
         assert_eq!(result.text, "streaming retry");
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn corporate_upload_limit_splits_recording_and_joins_text() {
+        use_encoder(false);
+        FAKE_OPUS.with(|cell| cell.set(Some(sized_opus)));
+        take_samples();
+        let mut config = config(&["google::gemini-3.5-transcribe"]);
+        config.transcription.trim_silence = false;
+        config.transcription.corporate_network_retry = true;
+        let mut sent = Vec::new();
+        let result = transcribe_configured(
+            &[0.1; 20 * 16_000],
+            &Snapshot::default(),
+            None,
+            &config,
+            &mut |request, _| {
+                assert!(
+                    request.body.len() <= CORPORATE_UPLOAD_LIMIT_BYTES,
+                    "body was {} bytes",
+                    request.body.len()
+                );
+                assert!(request.opus);
+                sent.push(request.body.len());
+                let text = if sent.len() == 1 { "one" } else { "two" };
+                let body = json!({
+                    "status": "completed",
+                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": text}]}]
+                })
+                .to_string();
+                (Ok(response(200, &body, None)), Duration::from_millis(10))
+            },
+            &mut |_, _, _, _| panic!("batch only"),
+            &mut |_| panic!("no retry"),
+        )
+        .unwrap();
+        assert_eq!(result.text, "one two");
+        assert_eq!(sent.len(), 2);
+        use_encoder(false);
+    }
+
+    #[test]
+    fn corporate_upload_limit_splits_wav_upload_and_fallback_requests() {
+        use_encoder(true);
+        take_samples();
+        let mut config = config(&[
+            "google::gemini-3.5-transcribe",
+            "meta::muse-voice-transcribe-1.0",
+        ]);
+        config.transcription.trim_silence = false;
+        config.transcription.corporate_network_retry = true;
+        let mut meta_bodies = Vec::new();
+        let result = transcribe_configured(
+            &[0.1; 4 * 16_000],
+            &Snapshot::default(),
+            None,
+            &config,
+            &mut |request, _| {
+                assert!(
+                    request.body.len() <= CORPORATE_UPLOAD_LIMIT_BYTES,
+                    "body was {} bytes",
+                    request.body.len()
+                );
+                if request.provider == Provider::Meta {
+                    meta_bodies.push(request.body.len());
+                    let text = if meta_bodies.len() == 1 { "one" } else { "two" };
+                    let body = json!({"transcript": text}).to_string();
+                    (Ok(response(200, &body, None)), Duration::from_millis(10))
+                } else {
+                    (
+                        Ok(response(503, "unavailable", None)),
+                        Duration::from_millis(10),
+                    )
+                }
+            },
+            &mut |_, _, _, _| panic!("batch only"),
+            &mut |_| panic!("no retry"),
+        )
+        .unwrap();
+        assert_eq!(result.text, "one two");
+        assert_eq!(meta_bodies.len(), 2);
+        use_encoder(false);
+    }
+
+    #[test]
+    fn corporate_upload_limit_drops_vocabulary_when_headers_alone_exceed_cap() {
+        use_encoder(true);
+        take_samples();
+        let mut config = config(&["google::gemini-3.5-transcribe"]);
+        config.transcription.trim_silence = false;
+        config.transcription.corporate_network_retry = true;
+        let vocabulary = vocabulary(&[&"a".repeat(99_000)]);
+        let mut requests = 0;
+        let result = transcribe_configured(
+            &[0.1; 1600],
+            &vocabulary,
+            None,
+            &config,
+            &mut |request, _| {
+                requests += 1;
+                assert!(request.body.len() <= CORPORATE_UPLOAD_LIMIT_BYTES);
+                assert_eq!(request.keyword_count, 0);
+                let body = json!({
+                    "status": "completed",
+                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "ok"}]}]
+                })
+                .to_string();
+                (Ok(response(200, &body, None)), Duration::from_millis(10))
+            },
+            &mut |_, _, _, _| panic!("batch only"),
+            &mut |_| panic!("no retry"),
+        )
+        .unwrap();
+        assert_eq!(result.text, "ok");
+        assert_eq!(requests, 1);
+        use_encoder(false);
     }
 }
