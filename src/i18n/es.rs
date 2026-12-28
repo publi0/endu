@@ -5,7 +5,13 @@ pub(super) const CATALOG: &[(&str, &str)] = &[
     ("USB Microphone", "Micrófono USB"),
     ("Bluetooth Microphone", "Micrófono Bluetooth"),
     ("Headset Microphone", "Micrófono de los auriculares"),
+    ("3.5 mm Microphone", "Micrófono de 3,5 mm"),
     ("Line Input", "Entrada de línea"),
+    ("Analog Input", "Entrada analógica"),
+    (
+        "Unidentified audio input",
+        "Entrada de audio sin identificar",
+    ),
     (
         "System default microphone",
         "Micrófono predeterminado del sistema",

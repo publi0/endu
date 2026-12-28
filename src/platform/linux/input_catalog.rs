@@ -17,10 +17,21 @@ pub(crate) fn alsa_selection_id(selection: &str) -> Option<&str> {
 pub(super) fn alsa_input_catalog(
     devices: Vec<DevicePreference>,
     cards: &str,
+    pcm_inventory: &str,
+    product_name: &str,
 ) -> Vec<InputDeviceChoice> {
     let cards: HashMap<_, _> = cards.lines().filter_map(card_info).collect();
     let resolve_card = |card: &str| cards.get(card).map_or(card, |card| card.id).to_owned();
     let find_card = |id: &str| cards.values().find(|card| card.id == id);
+    // These ThinkPad E14 Gen 6 (AMD) machine types route CX11880 Analog
+    // capture to their 3.5 mm combination jack, alongside a separate DMIC.
+    let cx11880_headset_jack = matches!(product_name.get(..4), Some("21M3" | "21M4"));
+    let mut pcms = HashMap::<_, HashMap<_, _>>::new();
+    for (card, device, pcm) in pcm_inventory.lines().filter_map(pcm_info) {
+        pcms.entry(resolve_card(&card.to_string()))
+            .or_default()
+            .insert(device, pcm);
+    }
     let mut hardware = BTreeMap::<_, Vec<_>>::new();
     let mut other = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -30,12 +41,19 @@ pub(super) fn alsa_input_catalog(
         {
             continue;
         }
-        match device.id.as_deref().and_then(hardware_pcm) {
-            Some((_, card, pcm)) => hardware
-                .entry((resolve_card(card), pcm))
-                .or_default()
-                .push(device),
-            None => other.push(device),
+        if let Some((_, card, pcm)) = device.id.as_deref().and_then(hardware_pcm) {
+            let card = resolve_card(card);
+            // ALSA hints can omit IOID even when a PCM only plays audio.
+            if pcms
+                .get(&card)
+                .and_then(|devices| devices.get(&pcm))
+                .is_some_and(|device| !device.captures)
+            {
+                continue;
+            }
+            hardware.entry((card, pcm)).or_default().push(device);
+        } else {
+            other.push(device);
         }
     }
 
@@ -44,6 +62,13 @@ pub(super) fn alsa_input_catalog(
         let id = device.id.as_deref().unwrap_or_default();
         let system_route = is_system_route(id);
         let card = card_plugin(id).map(resolve_card);
+        if card
+            .as_ref()
+            .and_then(|card| pcms.get(card))
+            .is_some_and(|devices| devices.values().all(|device| !device.captures))
+        {
+            continue;
+        }
         let listed = !system_route
             && id != "null"
             && !card
@@ -52,9 +77,9 @@ pub(super) fn alsa_input_catalog(
         let label = if system_route {
             t("System default microphone")
         } else if let Some(card) = card {
-            hardware_label(&device.name, find_card(&card))
+            hardware_label(&device.name, find_card(&card), None, cx11880_headset_jack)
         } else if device.name == id {
-            t("Microphone")
+            t("Unidentified audio input")
         } else {
             alsa_input_label(&device.name)
         };
@@ -62,7 +87,7 @@ pub(super) fn alsa_input_catalog(
         choices.push(choice(device, Vec::new(), label, listed));
     }
 
-    for ((card_id, _), mut aliases) in hardware {
+    for ((card_id, pcm_id), mut aliases) in hardware {
         aliases.sort_by_key(|device| {
             let (plugin, card, _) = hardware_pcm(device.id.as_deref().unwrap()).unwrap();
             // Prefer a card identifier that survives a change in card numbers,
@@ -70,7 +95,14 @@ pub(super) fn alsa_input_catalog(
             (card.parse::<u32>().is_ok(), plugin != "plughw")
         });
         let device = aliases.remove(0);
-        let label = hardware_label(&device.name, find_card(&card_id)).to_owned();
+        let pcm = pcms.get(&card_id).and_then(|devices| devices.get(&pcm_id));
+        let label = hardware_label(
+            &device.name,
+            find_card(&card_id),
+            pcm.map(|pcm| pcm.name),
+            cx11880_headset_jack,
+        );
+        let label = label.to_owned();
         choices.push(choice(device, aliases, label, true));
     }
 
@@ -101,6 +133,37 @@ struct AlsaCard<'a> {
     name: &'a str,
 }
 
+struct AlsaPcm<'a> {
+    name: &'a str,
+    captures: bool,
+}
+
+fn pcm_info(line: &str) -> Option<(u32, u32, AlsaPcm<'_>)> {
+    // `01-00: ALC295 Analog : ALC295 Analog : playback 1 : capture 1`
+    let (address, info) = line.split_once(':')?;
+    let (card, device) = address.split_once('-')?;
+    let mut fields = info.split(':').map(str::trim);
+    let id = fields.next()?;
+    let name = fields.next()?;
+    let mut directions = fields.filter_map(|field| {
+        let (kind, count) = field.split_once(' ')?;
+        match kind {
+            "playback" => Some(false),
+            "capture" => Some(count.trim().parse::<u32>().ok()? > 0),
+            _ => None,
+        }
+    });
+    let captures = directions.next()? || directions.any(|captures| captures);
+    Some((
+        card.trim().parse().ok()?,
+        device.trim().parse().ok()?,
+        AlsaPcm {
+            name: if name.is_empty() { id } else { name },
+            captures,
+        },
+    ))
+}
+
 fn card_info(line: &str) -> Option<(&str, AlsaCard<'_>)> {
     // ` 2 [USB            ]: USB-Audio - Example microphone`
     let (index, rest) = line.split_once('[')?;
@@ -123,13 +186,24 @@ fn is_system_route(id: &str) -> bool {
     matches!(id, "default" | "sysdefault" | "pipewire" | "pulse" | "jack")
 }
 
-fn hardware_label<'a>(raw: &'a str, card: Option<&AlsaCard<'a>>) -> &'a str {
+fn hardware_label<'a>(
+    raw: &'a str,
+    card: Option<&AlsaCard<'a>>,
+    pcm_name: Option<&str>,
+    cx11880_headset_jack: bool,
+) -> &'a str {
     let raw = clean_name(raw);
     let (product, endpoint) = raw.split_once(", ").unwrap_or((raw, ""));
-    match endpoint.to_ascii_lowercase().as_str() {
-        "headset mic" | "headset microphone" | "headphone mic" => return t("Headset Microphone"),
-        "line in" | "line input" => return t("Line Input"),
-        _ => {}
+    if cx11880_headset_jack
+        && card.is_some_and(|card| card.driver == "HDA-Intel")
+        && pcm_name
+            .unwrap_or(endpoint)
+            .eq_ignore_ascii_case("CX11880 Analog")
+    {
+        return t("3.5 mm Microphone");
+    }
+    if let Some(label) = named_port(endpoint).or_else(|| pcm_name.and_then(named_port)) {
+        return label;
     }
     if card.is_some_and(|card| card.driver == "USB-Audio") || endpoint == "USB Audio" {
         return card
@@ -144,6 +218,11 @@ fn hardware_label<'a>(raw: &'a str, card: Option<&AlsaCard<'a>>) -> &'a str {
     if kind == InputTransport::Bluetooth {
         return t("Bluetooth Microphone");
     }
+    if [endpoint, pcm_name.unwrap_or_default()].iter().any(|name| {
+        name.eq_ignore_ascii_case("analog") || name.to_ascii_lowercase().ends_with(" analog")
+    }) {
+        return t("Analog Input");
+    }
     // On non-USB cards an ALSA name often consists of a driver, codec, or
     // PCM identifier. Only use a separate card description supplied by ALSA.
     card.filter(|card| {
@@ -153,7 +232,15 @@ fn hardware_label<'a>(raw: &'a str, card: Option<&AlsaCard<'a>>) -> &'a str {
             && card.driver != "HDA-Intel"
             && !card.name.contains('_')
     })
-    .map_or_else(|| t("Microphone"), |card| card.name)
+    .map_or_else(|| t("Unidentified audio input"), |card| card.name)
+}
+
+fn named_port(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "headset mic" | "headset microphone" | "headphone mic" => Some(t("Headset Microphone")),
+        "line in" | "line input" => Some(t("Line Input")),
+        _ => None,
+    }
 }
 
 fn clean_name(raw: &str) -> &str {
@@ -196,7 +283,7 @@ pub(crate) fn alsa_input_label(raw: &str) -> &str {
         || name.contains("CARD=")
         || name.contains("DEV=")
     {
-        return t("Microphone");
+        return t("Unidentified audio input");
     }
     if name.ends_with(", USB Audio") || name.eq_ignore_ascii_case("USB Audio") {
         return usb_product_name(name).unwrap_or_else(|| t("USB Microphone"));
@@ -285,6 +372,8 @@ mod tests {
                 input("pipewire", "PipeWire Sound Server"),
             ],
             " 0 [acp6x          ]: acp6x - acp6x\n 2 [Headset        ]: USB-Audio - ATH-M50xSTS-USB\n",
+            "00-00: DMIC : Digital Microphone : capture 1\n02-00: USB Audio : USB Audio : playback 1 : capture 1\n",
+            "",
         );
         let listed: Vec<_> = catalog.iter().filter(|choice| choice.listed).collect();
         assert_eq!(listed.len(), 2);
@@ -319,6 +408,8 @@ mod tests {
                 input("hw:CARD=USB_1,DEV=0", "Example microphone, USB Audio"),
                 input("my_voice_filter", "Voice filter"),
             ],
+            "",
+            "",
             "",
         );
         assert!(catalog.iter().all(|choice| choice.listed));
@@ -359,6 +450,8 @@ mod tests {
                 ),
             ],
             " 0 [Mic            ]: USB-Audio - Desk Mic\n 1 [Generic        ]: USB-Audio - USB Audio\n 2 [PCH            ]: HDA-Intel - HDA Intel PCH\n 3 [Codec          ]: snd_soc_codec - snd_soc_codec\n",
+            "",
+            "",
         );
         assert_eq!(
             catalog
@@ -366,19 +459,74 @@ mod tests {
                 .map(|choice| choice.device.name.clone())
                 .collect::<Vec<_>>(),
             [
-                format!("{} 1", t("Microphone")),
+                format!("{} 1", t("Unidentified audio input")),
                 t("USB Microphone").into(),
                 "Desk Mic".into(),
-                format!("{} 2", t("Microphone")),
+                t("Analog Input").into(),
                 t("Headset Microphone").into(),
-                format!("{} 3", t("Microphone")),
+                format!("{} 2", t("Unidentified audio input")),
             ]
         );
-        assert_eq!(alsa_input_label("ALSA:hw:CARD=PCH,DEV=0"), t("Microphone"));
+        assert_eq!(
+            alsa_input_label("ALSA:hw:CARD=PCH,DEV=0"),
+            t("Unidentified audio input")
+        );
         assert_eq!(alsa_input_label("acp6x,"), t("Built-in Microphone"));
         assert_eq!(
             alsa_input_label("Default Audio Device"),
             t("System default microphone")
         );
+    }
+
+    #[test]
+    fn thinkpad_capture_inventory_labels_its_confirmed_3_5_mm_microphone() {
+        let devices = vec![
+            input("hw:CARD=Generic,DEV=3", "HD-Audio Generic, HDMI 0"),
+            input("plughw:CARD=0,DEV=7", "HDMI 1"),
+            input("default:CARD=Generic", "HD-Audio Generic"),
+            input("sysdefault:CARD=Generic", "HD-Audio Generic"),
+            input("hw:CARD=1,DEV=0", "HD-Audio Generic, CX11880 Analog"),
+            input("plughw:CARD=Generic_1,DEV=0", "HD-Audio Generic"),
+            input("default:CARD=Generic_1", "HD-Audio Generic"),
+            input("hw:CARD=acp6x,DEV=0", "acp6x,"),
+            input("hw:CARD=ATHM50xSTSUSB,DEV=0", "ATH-M50xSTS-USB, USB Audio"),
+        ];
+        let cards = concat!(
+            " 0 [Generic        ]: HDA-Intel - HD-Audio Generic\n",
+            " 1 [Generic_1      ]: HDA-Intel - HD-Audio Generic\n",
+            " 2 [acp6x          ]: acp6x - acp6x\n",
+            " 3 [ATHM50xSTSUSB   ]: USB-Audio - ATH-M50xSTS-USB\n",
+        );
+        let pcms = concat!(
+            "00-03: HDMI 0 : HDMI 0 : playback 1\n",
+            "00-07: HDMI 1 : HDMI 1 : playback 1\n",
+            "00-08: HDMI 2 : HDMI 2 : playback 1\n",
+            "01-00: CX11880 Analog : CX11880 Analog : playback 1 : capture 1\n",
+            "02-00: DMIC capture dmic-hifi-0 :  : capture 1\n",
+            "03-00: USB Audio : USB Audio : playback 1 : capture 1\n",
+        );
+        for (product, label) in [
+            ("21M4TEST", t("3.5 mm Microphone")),
+            ("", t("Analog Input")),
+        ] {
+            let catalog = alsa_input_catalog(devices.clone(), cards, pcms, product);
+            assert_eq!(
+                catalog
+                    .iter()
+                    .filter(|choice| choice.listed)
+                    .map(|choice| (choice.selection.as_str(), choice.device.name.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("ALSA:hw:CARD=ATHM50xSTSUSB,DEV=0", "ATH-M50xSTS-USB"),
+                    ("ALSA:hw:CARD=acp6x,DEV=0", t("Built-in Microphone")),
+                    ("ALSA:plughw:CARD=Generic_1,DEV=0", label),
+                ],
+            );
+            assert_eq!(
+                catalog.len(),
+                4,
+                "only the analog card's default alias stays hidden"
+            );
+        }
     }
 }

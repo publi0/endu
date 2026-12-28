@@ -14,7 +14,9 @@ pub(crate) use super::input_catalog::alsa_selection_id as input_selection_id;
 
 pub(crate) fn input_choices(devices: Vec<DevicePreference>) -> Vec<InputDeviceChoice> {
     let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
-    alsa_input_catalog(devices, &cards)
+    let pcms = std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default();
+    let product = std::fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default();
+    alsa_input_catalog(devices, &cards, &pcms, product.trim())
 }
 
 /// `CLOCK_MONOTONIC` in nanoseconds, matching ALSA/PipeWire capture timestamps
