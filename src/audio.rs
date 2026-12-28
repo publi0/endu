@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError
 use std::time::{Duration, Instant};
 
 use crate::microphone::{
-    DevicePreference, InputDescription, preferred_input_indices, resolve_channel,
+    DevicePreference, InputDescription, InputDeviceChoice, preferred_input_indices, resolve_channel,
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -372,13 +372,7 @@ impl AudioInput {
     }
 
     pub fn open_named(name: &str) -> Result<Self> {
-        let host = cpal::default_host();
-        let device = host
-            .input_devices()
-            .wrap_err("could not enumerate input devices")?
-            .find(|device| device_name(device).as_deref() == Some(name))
-            .ok_or_else(|| eyre!("microphone is unavailable: {name}"))?;
-        Self::open_device(device)
+        Self::open_device(selected_input_device(name)?)
     }
 
     fn open_device(device: Device) -> Result<Self> {
@@ -695,7 +689,7 @@ impl RecoveringAudioInput {
         let keeps_explicit_input = selected_device.is_some_and(|selected| {
             self.selected_device.as_deref() == Some(selected)
                 && self.description().is_some_and(|current| {
-                    current.name == selected
+                    selection_matches(selected, &current.name, current.device_id.as_deref())
                         && current.fallback_from.is_none()
                         && current.requested_channel
                             == crate::app_settings::microphone_channel(current.device_id.as_deref())
@@ -1169,32 +1163,54 @@ fn named_input_devices(host: &cpal::Host) -> Result<impl Iterator<Item = Device>
         .filter(|device| device_name(device).is_some()))
 }
 
-/// Available inputs, retaining distinct devices even when names collide.
-pub fn input_device_catalog() -> Result<Vec<DevicePreference>> {
-    let mut devices = named_input_devices(&cpal::default_host())?
+/// Available inputs for both pickers. A host may give one device several
+/// capture routes, while two distinct microphones can have the same name.
+pub fn input_device_catalog() -> Result<Vec<InputDeviceChoice>> {
+    let devices = named_input_devices(&cpal::default_host())?
         .map(|device| device_identity(&device))
         .filter(|device| !device.name.is_empty())
-        .collect::<Vec<_>>();
+        .collect();
+    let mut devices = crate::platform::audio::input_choices(devices);
     devices.sort_by(|left, right| {
-        left.name
+        left.device
+            .name
             .to_lowercase()
-            .cmp(&right.name.to_lowercase())
-            .then(left.id.cmp(&right.id))
+            .cmp(&right.device.name.to_lowercase())
+            .then(left.device.id.cmp(&right.device.id))
     });
-    devices.dedup();
+    devices.dedup_by(|left, right| left.device == right.device);
     Ok(devices)
 }
 
+#[cfg(target_os = "macos")]
 pub fn input_device_names() -> Result<Vec<String>> {
-    let host = cpal::default_host();
-    let mut names = host
-        .input_devices()
-        .wrap_err("could not enumerate input devices")?
-        .filter_map(|device| device_name(&device))
+    let mut names = input_device_catalog()?
+        .into_iter()
+        .map(|choice| choice.selection)
         .collect::<Vec<_>>();
-    names.sort_by_key(|name| name.to_lowercase());
     names.dedup();
     Ok(names)
+}
+
+fn selection_matches(selection: &str, name: &str, id: Option<&str>) -> bool {
+    match crate::platform::audio::input_selection_id(selection) {
+        Some(selected_id) => id == Some(selected_id),
+        None => name == selection,
+    }
+}
+
+fn input_matches(device: &Device, selection: &str) -> bool {
+    let identity = device_identity(device);
+    !identity.name.is_empty()
+        && selection_matches(selection, &identity.name, identity.id.as_deref())
+}
+
+fn selected_input_device(selection: &str) -> Result<Device> {
+    cpal::default_host()
+        .input_devices()
+        .wrap_err("could not enumerate input devices")?
+        .find(|device| input_matches(device, selection))
+        .ok_or_else(|| eyre!("microphone is unavailable: {selection}"))
 }
 
 fn describe_device(device: &Device, channels: u16) -> InputDescription {
@@ -1235,11 +1251,7 @@ pub fn input_description(
             if lid_closed {
                 return Err(eyre!(crate::clamshell::LID_CLOSED_ERROR));
             }
-            let device = cpal::default_host()
-                .input_devices()?
-                .find(|device| device_name(device).as_deref() == Some(name))
-                .ok_or_else(|| eyre!("microphone is unavailable: {name}"))?;
-            describe(device)
+            describe(selected_input_device(name)?)
         },
         || try_input_candidates(automatic_devices(preferences)?, describe),
     )?;
@@ -1352,7 +1364,7 @@ fn selected_off_with_lid_closed(name: &str) -> bool {
         .input_devices()
         .map(|mut devices| {
             devices.any(|device| {
-                device_name(&device).as_deref() == Some(name)
+                input_matches(&device, name)
                     && crate::platform::audio::input_transport(&device) == InputTransport::BuiltIn
             })
         })

@@ -11,7 +11,8 @@ use crate::desktop_ui::{
     TEXT_SOFT, compact_button, picker_open_key, picker_popup, rgb, settings_row,
 };
 use crate::i18n::t;
-use crate::microphone::DevicePreference;
+use crate::microphone::{DevicePreference, InputDeviceChoice};
+use crate::platform::audio::input_label;
 
 pub struct PriorityChange(pub Vec<DevicePreference>);
 
@@ -24,7 +25,7 @@ enum FocusTarget {
 pub struct MicrophonePriorityView {
     preferences: Vec<DevicePreference>,
     preview: bool,
-    catalog: Option<Vec<DevicePreference>>,
+    catalog: Option<Vec<InputDeviceChoice>>,
     loading: bool,
     catalog_error: Option<String>,
     save_error: Option<String>,
@@ -94,7 +95,7 @@ impl MicrophonePriorityView {
             return;
         }
         if self.preview {
-            self.catalog = Some(preview_catalog());
+            self.catalog = Some(preview_catalog().into_iter().map(Into::into).collect());
             return;
         }
         self.loading = true;
@@ -132,12 +133,13 @@ impl MicrophonePriorityView {
             .unwrap_or_default()
             .iter()
             .filter(|device| {
-                !self
-                    .preferences
-                    .iter()
-                    .any(|preference| preference.matches(device))
+                device.listed
+                    && !self
+                        .preferences
+                        .iter()
+                        .any(|preference| device.matches_preference(preference))
             })
-            .cloned()
+            .map(|device| device.device.clone())
             .collect()
     }
 
@@ -157,12 +159,7 @@ impl MicrophonePriorityView {
     }
 
     fn add(&mut self, device: DevicePreference, cx: &mut Context<Self>) {
-        if self.loading
-            || self
-                .preferences
-                .iter()
-                .any(|preference| preference.matches(&device))
-        {
+        if self.loading || !self.choices().contains(&device) {
             return;
         }
         let mut preferences = self.preferences.clone();
@@ -398,9 +395,12 @@ impl Render for MicrophonePriorityView {
                     .iter()
                     .enumerate()
                     .map(|(index, preference)| {
-                        let unavailable = self.catalog.as_ref().is_some_and(|catalog| {
-                            !catalog.iter().any(|device| preference.matches(device))
+                        let connected = self.catalog.as_ref().and_then(|catalog| {
+                            catalog
+                                .iter()
+                                .find(|device| device.matches_preference(preference))
                         });
+                        let unavailable = self.catalog.is_some() && connected.is_none();
                         div()
                             .px_4()
                             .py_2()
@@ -422,19 +422,10 @@ impl Render for MicrophonePriorityView {
                                     .min_w_0()
                                     .text_size(px(12.0))
                                     .text_color(rgb(TEXT))
-                                    .child(
-                                        div().truncate().child(
-                                            self.catalog
-                                                .as_deref()
-                                                .unwrap_or_default()
-                                                .iter()
-                                                .find(|device| device.id == preference.id)
-                                                .map_or_else(
-                                                    || preference.name.clone(),
-                                                    |device| device.name.clone(),
-                                                ),
-                                        ),
-                                    )
+                                    .child(div().truncate().child(connected.map_or_else(
+                                        || input_label(&preference.name).to_owned(),
+                                        |device| device.device.name.clone(),
+                                    )))
                                     .when(unavailable, |row| {
                                         row.child(
                                             div()
@@ -483,11 +474,15 @@ impl MicrophonePriorityView {
             )
             .into();
         }
-        let connected = self
+        let available = self
             .catalog
             .as_deref()
-            .map(crate::audio::legacy_automatic_preferences)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .iter()
+            .filter(|device| device.listed)
+            .map(|device| device.device.clone())
+            .collect::<Vec<_>>();
+        let connected = crate::audio::legacy_automatic_preferences(&available);
         if connected.is_empty() {
             t("Using the system default microphone. Add microphones to choose your own order.")
                 .into()

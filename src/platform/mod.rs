@@ -40,6 +40,7 @@ pub use linux::{
 #[allow(dead_code)]
 mod linux_pure {
     mod hud_paint;
+    mod input_catalog;
     mod key_events;
     pub(crate) mod keymap;
     mod parsers;

@@ -7,6 +7,9 @@ use cpal::Device;
 use cpal::traits::DeviceTrait;
 
 use crate::audio::InputTransport;
+pub(crate) use crate::microphone::default_input_choices as input_choices;
+pub(crate) use crate::microphone::name_only_selection_id as input_selection_id;
+pub(crate) use crate::microphone::unchanged_input_label as input_label;
 
 /// `mach_absolute_time` in nanoseconds: the clock CoreAudio stream
 /// timestamps and CGEvent timestamps use.

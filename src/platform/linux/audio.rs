@@ -4,8 +4,18 @@
 
 use std::sync::OnceLock;
 
+use super::input_catalog::alsa_input_catalog;
 use super::parsers::classify_audio_device;
 use crate::audio::InputTransport;
+use crate::microphone::{DevicePreference, InputDeviceChoice};
+
+pub(crate) use super::input_catalog::alsa_input_label as input_label;
+pub(crate) use super::input_catalog::alsa_selection_id as input_selection_id;
+
+pub(crate) fn input_choices(devices: Vec<DevicePreference>) -> Vec<InputDeviceChoice> {
+    let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    alsa_input_catalog(devices, &cards)
+}
 
 /// `CLOCK_MONOTONIC` in nanoseconds, matching ALSA/PipeWire capture timestamps
 /// and `evdev` input event timestamps.

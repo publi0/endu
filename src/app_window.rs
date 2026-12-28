@@ -571,7 +571,7 @@ pub struct AppWindow {
     preference_transfer_busy: bool,
     preference_transfer_error: Option<String>,
     preference_transfer_focus: [FocusHandle; 2],
-    microphone_devices: Vec<String>,
+    microphone_devices: Vec<crate::microphone::InputDeviceChoice>,
     microphone_picker_open: bool,
     microphone_picker_state: PickerState,
     microphone_picker_error: Option<String>,
@@ -827,9 +827,15 @@ impl AppWindow {
         let setup_visible = preview.as_ref().is_some_and(|preview| preview.onboarding)
             || !onboarding_completed && !setup_status.ready();
         let microphone_devices = if preview_mode {
-            vec!["Built-in Microphone".into()]
+            vec![
+                crate::microphone::DevicePreference {
+                    id: Some("preview-input".into()),
+                    name: "Built-in Microphone".into(),
+                }
+                .into(),
+            ]
         } else {
-            crate::audio::input_device_names().unwrap_or_else(|error| {
+            crate::audio::input_device_catalog().unwrap_or_else(|error| {
                 tracing::warn!(%error, "could not list microphones for settings");
                 Vec::new()
             })
@@ -2851,7 +2857,9 @@ mod tests {
             assert!(!view.microphone_picker_open);
             assert_eq!(
                 view.settings.microphone,
-                view.microphone_devices.first().cloned()
+                view.microphone_devices
+                    .first()
+                    .map(|device| device.selection.clone())
             );
             assert!(view.microphone_picker_state.trigger.is_focused(window));
             assert!(view.setting_feedback(SettingControl::Microphone).is_none());
@@ -3022,8 +3030,15 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1040.0), px(720.0)));
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.microphone_devices =
-                    (0..30).map(|index| format!("Microphone {index}")).collect();
+                view.microphone_devices = (0..30)
+                    .map(|index| {
+                        crate::microphone::DevicePreference {
+                            id: None,
+                            name: format!("Microphone {index}"),
+                        }
+                        .into()
+                    })
+                    .collect();
                 view.toggle_microphone_picker(window, cx);
                 view.microphone_picker_error = Some("Could not save the microphone choice.".into());
             })

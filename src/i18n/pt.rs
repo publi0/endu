@@ -1,6 +1,12 @@
 //! Portuguese interface text, keyed by the English original.
 
 pub(super) const CATALOG: &[(&str, &str)] = &[
+    ("Built-in Microphone", "Microfone integrado"),
+    ("USB Microphone", "Microfone USB"),
+    ("Bluetooth Microphone", "Microfone Bluetooth"),
+    ("Headset Microphone", "Microfone do headset"),
+    ("Line Input", "Entrada de linha"),
+    ("System default microphone", "Microfone padrão do sistema"),
     ("Auto-detect", "Detectar automaticamente"),
     ("Portuguese", "Português"),
     ("English", "Inglês"),

@@ -12,6 +12,7 @@ pub mod event_tap;
 pub mod foreground;
 mod hud_paint;
 pub mod hud_screen;
+mod input_catalog;
 pub mod input_state;
 mod key_events;
 pub mod keyboard;

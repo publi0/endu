@@ -225,6 +225,12 @@ pub mod foreground {
 
 pub mod audio {
     use crate::audio::InputTransport;
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) use crate::microphone::default_input_choices as input_choices;
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) use crate::microphone::name_only_selection_id as input_selection_id;
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) use crate::microphone::unchanged_input_label as input_label;
 
     /// A monotonic clock for capture boundaries. A port must use the clock
     /// its audio callbacks and input events report, or boundaries drift.

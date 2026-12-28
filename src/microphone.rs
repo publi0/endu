@@ -24,6 +24,53 @@ impl DevicePreference {
     }
 }
 
+/// One picker entry, backed by a capture route and any equivalent routes
+/// returned by the host. Older preferences can still refer to an alias.
+#[derive(Clone, Debug)]
+pub(crate) struct InputDeviceChoice {
+    pub device: DevicePreference,
+    pub selection: String,
+    pub aliases: Vec<DevicePreference>,
+    pub listed: bool,
+}
+
+impl From<DevicePreference> for InputDeviceChoice {
+    fn from(device: DevicePreference) -> Self {
+        Self {
+            selection: device.name.clone(),
+            device,
+            aliases: Vec::new(),
+            listed: true,
+        }
+    }
+}
+
+impl InputDeviceChoice {
+    pub fn matches_preference(&self, preference: &DevicePreference) -> bool {
+        preference.matches(&self.device)
+            || self.aliases.iter().any(|alias| preference.matches(alias))
+    }
+
+    pub fn matches_selection(&self, selection: &str) -> bool {
+        self.selection == selection || self.aliases.iter().any(|alias| alias.name == selection)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn default_input_choices(devices: Vec<DevicePreference>) -> Vec<InputDeviceChoice> {
+    devices.into_iter().map(InputDeviceChoice::from).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn name_only_selection_id(_selection: &str) -> Option<&str> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn unchanged_input_label(name: &str) -> &str {
+    name
+}
+
 /// Preference order followed by the system fallback, without selecting a
 /// similarly named device when a saved UID is absent. Missing entries remain
 /// in the saved list so a reconnected device can regain its priority.

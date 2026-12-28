@@ -6,12 +6,67 @@
 use super::*;
 use crate::app_settings::ReleaseTail;
 use crate::i18n::t;
+use crate::microphone::{InputDescription, InputDeviceChoice};
+use crate::platform::audio::input_label;
 
 impl AppWindow {
     pub(super) fn microphone_choices(&self) -> Vec<Option<String>> {
-        std::iter::once(None)
-            .chain(self.microphone_devices.iter().cloned().map(Some))
-            .collect()
+        let mut choices = vec![None];
+        choices.extend(
+            self.microphone_devices
+                .iter()
+                .filter(|device| device.listed)
+                .map(|device| Some(device.selection.clone())),
+        );
+        choices.dedup();
+        choices
+    }
+
+    fn microphone_choice(&self, selection: &str) -> Option<&InputDeviceChoice> {
+        self.microphone_devices
+            .iter()
+            .find(|device| device.matches_selection(selection))
+    }
+
+    fn microphone_choice_label(&self, selection: Option<&str>) -> String {
+        selection.map_or_else(
+            || t("Automatic").into(),
+            |selection| {
+                self.microphone_choice(selection)
+                    .map_or_else(
+                        || input_label(selection),
+                        |device| device.device.name.as_str(),
+                    )
+                    .into()
+            },
+        )
+    }
+
+    fn selected_microphone_choice(&self) -> Option<String> {
+        self.settings.microphone.as_deref().map(|selection| {
+            self.microphone_choice(selection)
+                .map_or(selection, |device| device.selection.as_str())
+                .into()
+        })
+    }
+
+    fn current_microphone_label<'a>(&'a self, description: &'a InputDescription) -> &'a str {
+        let Some(id) = description.device_id.as_deref() else {
+            return input_label(&description.name);
+        };
+        self.microphone_devices
+            .iter()
+            .find(|choice| {
+                choice.device.id.as_deref() == Some(id)
+                    || choice
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.id.as_deref() == Some(id))
+            })
+            .map_or_else(
+                || input_label(&description.name),
+                |choice| choice.device.name.as_str(),
+            )
     }
 
     pub(super) fn choose_microphone(
@@ -39,8 +94,8 @@ impl AppWindow {
             "microphone-picker",
             &self.microphone_picker_state,
             choices,
-            self.settings.microphone.clone(),
-            |device| device.clone().unwrap_or_else(|| t("Automatic").into()),
+            self.selected_microphone_choice(),
+            |device| self.microphone_choice_label(device.as_deref()),
             self.microphone_picker_error
                 .clone()
                 .or_else(|| self.feedback_error(SettingControl::Microphone)),
@@ -90,7 +145,7 @@ impl AppWindow {
         self.microphone_channel_picker_open = false;
         self.microphone_picker_open = !self.microphone_picker_open;
         if self.microphone_picker_open && !self.preview {
-            match crate::audio::input_device_names() {
+            match crate::audio::input_device_catalog() {
                 Ok(devices) => {
                     self.microphone_devices = devices;
                     self.microphone_picker_error = None;
@@ -100,9 +155,10 @@ impl AppWindow {
         }
         if self.microphone_picker_open {
             let choices = self.microphone_choices();
+            let selected = self.selected_microphone_choice();
             let index = choices
                 .iter()
-                .position(|device| *device == self.settings.microphone)
+                .position(|device| *device == selected)
                 .unwrap_or(0);
             self.microphone_picker_state
                 .open(index, choices.len(), window, cx);
@@ -122,8 +178,8 @@ impl AppWindow {
         ) {
             (Some(description), _) if description.fallback_lid_closed => tf!(
                 "{previous} is off while the lid is closed. Current: {microphone} — {channel}",
-                previous = description.fallback_from.as_deref().unwrap_or_default(),
-                microphone = description.name,
+                previous = self.microphone_choice_label(description.fallback_from.as_deref()),
+                microphone = self.current_microphone_label(description),
                 channel = description.channel_label()
             ),
             (Some(description), _) => {
@@ -134,7 +190,7 @@ impl AppWindow {
                 };
                 tf!(
                     "Current: {microphone} — {channel} ({mode})",
-                    microphone = description.name,
+                    microphone = self.current_microphone_label(description),
                     channel = description.channel_label(),
                     mode = mode
                 )
@@ -339,10 +395,11 @@ impl AppWindow {
                 )
                 .into_any_element();
         };
+        let microphone = self.current_microphone_label(&description);
         let note = if description.channel_unavailable() {
             tf!(
                 "{microphone}: saved channel unavailable; using the existing mix",
-                microphone = description.name
+                microphone = microphone
             )
         } else if let Some(previous) = description
             .fallback_from
@@ -351,24 +408,21 @@ impl AppWindow {
         {
             tf!(
                 "Using {microphone} because {previous} is off while the lid is closed",
-                microphone = description.name,
-                previous = previous
+                microphone = microphone,
+                previous = self.microphone_choice_label(Some(previous))
             )
         } else if let Some(previous) = &description.fallback_from {
             tf!(
                 "Using {microphone} because {previous} is unavailable",
-                microphone = description.name,
-                previous = previous
+                microphone = microphone,
+                previous = self.microphone_choice_label(Some(previous))
             )
         } else if description.channels == 1 {
-            tf!(
-                "{microphone} · one input channel",
-                microphone = description.name
-            )
+            tf!("{microphone} · one input channel", microphone = microphone)
         } else {
             tf!(
                 "{microphone} · all channels are mixed until you select one",
-                microphone = description.name
+                microphone = microphone
             )
         };
         let menu = self.microphone_channel_picker_open.then(|| {
@@ -472,7 +526,13 @@ impl AppWindow {
         };
         let source = report.input.as_ref().map_or_else(
             || t("Input not identified").into(),
-            |input| format!("{} · {}", input.name, input.channel_label()),
+            |input| {
+                format!(
+                    "{} · {}",
+                    self.current_microphone_label(input),
+                    input.channel_label()
+                )
+            },
         );
         div()
             .border_b_1()
@@ -542,11 +602,7 @@ impl AppWindow {
             .child(toggle(if trim_enabled { 1.0 } else { 0.0 }))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_trim_silence(cx)));
         let release_microphone_position = self.release_microphone_toggle.render_position(window);
-        let microphone_label = self
-            .settings
-            .microphone
-            .clone()
-            .unwrap_or_else(|| t("Automatic").into());
+        let microphone_label = self.microphone_choice_label(self.settings.microphone.as_deref());
         let microphone_picker = self
             .microphone_picker_open
             .then(|| self.render_microphone_picker(cx));
